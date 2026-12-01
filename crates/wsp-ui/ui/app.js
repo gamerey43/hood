@@ -1282,6 +1282,8 @@ const hub = {
   messages: [],
   draft: '',
   chatBusy: false,
+  chatStopping: false,
+  chatController: null,
   loading: null,
   installing: false,
   poll: null,
@@ -1525,7 +1527,7 @@ function chatHtml() {
   const messages = hub.messages
     .map((message, index) => {
       const streaming = hub.chatBusy && index === hub.messages.length - 1 && message.role === 'assistant';
-      return `<div class="hub-msg ${message.role} ${message.error ? 'error' : ''}${streaming ? ' streaming' : ''}" id="hub-msg-${index}">${escapeHtml(message.content)}</div>`;
+      return `<div class="hub-msg ${message.role} ${message.error ? 'error' : ''}${streaming ? ' streaming' : ''}${message.stopped ? ' stopped' : ''}" id="hub-msg-${index}">${escapeHtml(message.content)}${message.stopped ? '<span class="hub-msg-note">stopped</span>' : ''}</div>`;
     })
     .join('');
   return `<div class="hub-chat">
@@ -1535,7 +1537,10 @@ function chatHtml() {
     </div>
     <form class="hub-chat-form" data-role="hub-chat">
       <textarea id="hub-chat-input" rows="2" placeholder="Message ${escapeHtml(shortName(hub.loaded.id))}…">${escapeHtml(hub.draft)}</textarea>
-      <button class="btn primary" type="submit" ${hub.chatBusy ? 'disabled' : ''}>${hub.chatBusy ? '…' : 'Send'}</button>
+      <div class="hub-chat-actions">
+        ${hub.chatBusy ? `<button class="btn" type="button" data-action="hub-stop" ${hub.chatStopping ? 'disabled' : ''}>${hub.chatStopping ? 'Stopping…' : 'Stop'}</button>` : ''}
+        <button class="btn primary" type="submit" ${hub.chatBusy ? 'disabled' : ''}>Send</button>
+      </div>
     </form>
   </div>`;
 }
@@ -1651,6 +1656,7 @@ async function hubInstall() {
 
 async function hubLoad(id) {
   if (hub.loading) return;
+  if (hub.chatBusy && hub.loaded && hub.loaded.id !== id) hubStopChat();
   hub.loading = id;
   hub.error = '';
   renderModels();
@@ -1670,6 +1676,7 @@ async function hubLoad(id) {
 }
 
 async function hubUnload() {
+  if (hub.chatBusy) hubStopChat();
   try {
     const payload = await api('/api/hub/unload', { method: 'POST', body: '{}' });
     hub.loaded = null;
@@ -1707,6 +1714,16 @@ function streamScroll() {
   if (list) list.scrollTop = list.scrollHeight;
 }
 
+function hubStopChat() {
+  if (!hub.chatBusy || hub.chatStopping) return;
+  hub.chatStopping = true;
+  // Tell the server to close llama.cpp's connection, then unblock the browser
+  // reader. The stream's catch/finally keeps the partial reply and frees Send.
+  api('/api/hub/chat/stop', { method: 'POST', body: '{}' }).catch(() => {});
+  if (hub.chatController) hub.chatController.abort();
+  renderModels();
+}
+
 async function hubSendChat() {
   const input = $('#hub-chat-input');
   const text = input ? input.value.trim() : '';
@@ -1719,7 +1736,10 @@ async function hubSendChat() {
   hub.messages.push({ role: 'user', content: text });
   hub.messages.push({ role: 'assistant', content: '' });
   const index = hub.messages.length - 1;
+  const controller = new AbortController();
   hub.draft = '';
+  hub.chatController = controller;
+  hub.chatStopping = false;
   hub.chatBusy = true;
   renderModels();
   let content = '';
@@ -1728,6 +1748,7 @@ async function hubSendChat() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ messages: history, max_tokens: 512 }),
+      signal: controller.signal,
     });
     if (!response.ok) {
       const payload = await response.json().catch(() => ({}));
@@ -1768,14 +1789,19 @@ async function hubSendChat() {
     }
     hub.messages[index].content = content || '(empty reply)';
   } catch (error) {
-    if (content) {
+    if (controller.signal.aborted) {
+      hub.messages[index].content = content || '(stopped before any tokens)';
+      hub.messages[index].stopped = true;
+    } else if (content) {
       hub.messages[index].content = content;
     } else {
       hub.messages[index].content = error.message;
       hub.messages[index].error = true;
     }
   } finally {
+    if (hub.chatController === controller) hub.chatController = null;
     hub.chatBusy = false;
+    hub.chatStopping = false;
     renderModels();
   }
 }
@@ -1836,6 +1862,8 @@ function wire() {
       hubDelete(trigger.dataset.id);
     } else if (action === 'hub-export') {
       hubExport(trigger.dataset.id);
+    } else if (action === 'hub-stop') {
+      hubStopChat();
     }
   });
   document.addEventListener('submit', (event) => {

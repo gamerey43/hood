@@ -28,6 +28,7 @@ pub struct Hub {
     engine_dir: PathBuf,
     jobs: Mutex<HashMap<String, Job>>,
     runtime: Mutex<Option<Runtime>>,
+    chat_cancel: Mutex<Option<Arc<AtomicBool>>>,
     installing: Mutex<InstallState>,
     ram_bytes: u64,
     cores: usize,
@@ -80,6 +81,7 @@ impl Hub {
             engine_dir,
             jobs: Mutex::new(HashMap::new()),
             runtime: Mutex::new(None),
+            chat_cancel: Mutex::new(None),
             installing: Mutex::new(InstallState::default()),
             ram_bytes,
             cores: std::thread::available_parallelism()
@@ -96,6 +98,12 @@ impl Hub {
 
     fn runtime_lock(&self) -> MutexGuard<'_, Option<Runtime>> {
         self.runtime
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn chat_cancel_lock(&self) -> MutexGuard<'_, Option<Arc<AtomicBool>>> {
+        self.chat_cancel
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
     }
@@ -518,31 +526,75 @@ impl Hub {
     }
 
     pub fn unload(&self) {
+        self.stop_chat();
         let mut guard = self.runtime_lock();
         if let Some(runtime) = guard.take() {
             drop(runtime);
         }
     }
 
-    /// Opens a streaming completion. The caller forwards the chunked
-    /// OpenAI-style SSE body to the browser so tokens appear as they arrive.
-    pub fn chat_stream(&self, messages: &Value) -> Result<ureq::Response, String> {
+    /// Opens a streaming completion and takes the single active chat slot.
+    /// The returned flag is set by `stop_chat`; the relay watches it so a
+    /// stopped reply stops reading (and closes llama.cpp's connection).
+    pub fn chat_stream(
+        &self,
+        messages: &Value,
+    ) -> Result<(ureq::Response, Arc<AtomicBool>), String> {
         let port = self
             .runtime_lock()
             .as_ref()
             .map(|runtime| runtime.port)
             .ok_or_else(|| "no model is loaded".to_string())?;
+        let cancel = self.begin_chat();
         let body = json!({
             "messages": messages,
             "max_tokens": 512,
             "temperature": 0.7,
             "stream": true,
         });
-        ureq::post(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
+        match ureq::post(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
             .set("User-Agent", USER_AGENT)
             .timeout(Duration::from_secs(240))
             .send_json(body)
-            .map_err(|error| format!("inference failed: {error}"))
+        {
+            Ok(response) => Ok((response, cancel)),
+            Err(error) => {
+                self.finish_chat(&cancel);
+                Err(format!("inference failed: {error}"))
+            }
+        }
+    }
+
+    fn begin_chat(&self) -> Arc<AtomicBool> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut slot = self.chat_cancel_lock();
+        if let Some(previous) = slot.as_ref() {
+            previous.store(true, Ordering::SeqCst);
+        }
+        *slot = Some(Arc::clone(&cancel));
+        cancel
+    }
+
+    /// Asks the active reply to stop. The relay drops llama.cpp's response (and
+    /// with it the HTTP connection) on its next chunk, which ends generation.
+    pub fn stop_chat(&self) -> bool {
+        match self.chat_cancel_lock().as_ref() {
+            Some(cancel) => {
+                cancel.store(true, Ordering::SeqCst);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Releases the chat slot, but only if a newer reply has not taken it.
+    pub fn finish_chat(&self, cancel: &Arc<AtomicBool>) {
+        let mut slot = self.chat_cancel_lock();
+        if let Some(current) = slot.as_ref() {
+            if Arc::ptr_eq(current, cancel) {
+                *slot = None;
+            }
+        }
     }
 
     pub fn install_engine(&self) -> Result<Value, String> {
@@ -793,6 +845,27 @@ fn command_line(binary: &str, args: &[&str]) -> Option<String> {
         return None;
     }
     String::from_utf8(output.stdout).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopping_an_idle_chat_is_a_no_op() {
+        let hub = Hub::new();
+        assert!(!hub.stop_chat());
+    }
+
+    #[test]
+    fn stopping_a_chat_flags_its_stream_and_clears_the_slot() {
+        let hub = Hub::new();
+        let cancel = hub.begin_chat();
+        assert!(hub.stop_chat());
+        assert!(cancel.load(Ordering::SeqCst));
+        hub.finish_chat(&cancel);
+        assert!(!hub.stop_chat());
+    }
 }
 
 fn free_disk_bytes() -> u64 {

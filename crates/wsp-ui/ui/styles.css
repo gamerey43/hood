@@ -546,8 +546,12 @@ body.library-open { overflow: hidden; }
 .hub-msg.error { border-color: rgba(217, 112, 112, 0.4); color: #e6b6b6; }
 .hub-msg.streaming::after { content: '▍'; margin-left: 1px; color: var(--accent); animation: hub-caret 1s steps(1) infinite; }
 @keyframes hub-caret { 50% { opacity: 0; } }
+.hub-msg.stopped { border-style: dashed; }
+.hub-msg-note { display: block; margin-top: 3px; color: var(--text-3); font-family: var(--sans); font-size: 11.5px; font-style: italic; }
 .hub-chat-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: end; padding-top: 8px; border-top: 1px solid var(--line); }
 .hub-chat-form textarea { min-height: 40px; max-height: 120px; }
+.hub-chat-actions { display: flex; gap: 6px; align-items: flex-end; }
+.hub-chat-actions .btn { height: 40px; }
 
 /* ---------- banner ---------- */
 .banner {

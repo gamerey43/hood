@@ -79,7 +79,9 @@ stays offline.
   `~/Library/Application Support/HOOD/engine/`. Loading a model spawns
   `llama-server` on a free loopback port with `-c 4096 -ngl 99 --no-webui`;
   Unload kills it. Chat sends the last 12 messages to that server and streams the
-  reply token by token (chunked `text/event-stream`, max 512 new tokens).
+  reply token by token (chunked `text/event-stream`, max 512 new tokens). **Stop**
+  cancels an in-flight reply: the partial answer stays with a “stopped” note and
+  Send comes back, ready for the next turn.
 
 Honest scope: only single-file **GGUF** is runnable — safetensors, MLX, GPTQ and
 AWQ repos are not. Sharded `-00001-of-0000N` GGUFs are filtered out (one file per

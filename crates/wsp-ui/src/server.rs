@@ -1,5 +1,6 @@
 use std::io::Read;
 use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -256,6 +257,10 @@ impl WorkbenchServer {
                 };
                 self.chat_stream(request, &value["messages"].clone())
             }
+            (Method::Post, "/api/hub/chat/stop") => {
+                let stopped = self.hub.stop_chat();
+                respond_json(request, 200, &json!({ "ok": true, "stopped": stopped }))
+            }
             (Method::Post, "/api/hub/engine/install") => match self.hub.install_engine() {
                 Ok(payload) => respond_json(request, 200, &payload),
                 Err(error) => respond_error(request, 502, &error),
@@ -267,35 +272,51 @@ impl WorkbenchServer {
     /// Relays llama.cpp's server-sent events with chunked transfer encoding so
     /// the browser can paint each token instead of waiting for the whole reply.
     fn chat_stream(&self, request: Request, messages: &serde_json::Value) -> Result<(), String> {
-        let upstream = match self.hub.chat_stream(messages) {
+        let (upstream, cancel) = match self.hub.chat_stream(messages) {
             Ok(response) => response,
             Err(error) => return respond_error(request, 422, &error),
         };
         let (sender, receiver) = std::sync::mpsc::channel::<Vec<u8>>();
-        thread::Builder::new()
+        let hub = Arc::clone(&self.hub);
+        let relay_cancel = Arc::clone(&cancel);
+        let relay = thread::Builder::new()
             .name("hood-chat-stream".to_string())
             .spawn(move || {
                 let mut reader = upstream.into_reader();
                 let mut buffer = [0u8; 2048];
                 loop {
+                    // Stop is set by /api/hub/chat/stop or by dropping the
+                    // browser connection. Dropping the upstream reader closes
+                    // llama.cpp's socket, which ends its generation.
+                    if relay_cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
                     match reader.read(&mut buffer) {
                         Ok(0) => break,
                         Ok(count) => {
-                            if sender.send(buffer[..count].to_vec()).is_err() {
+                            if relay_cancel.load(Ordering::Relaxed)
+                                || sender.send(buffer[..count].to_vec()).is_err()
+                            {
                                 break;
                             }
                         }
                         Err(_) => {
-                            let _ = sender.send(
-                                b"data: {\"error\":\"the local stream was interrupted\"}\n\n"[..]
-                                    .to_vec(),
-                            );
+                            if !relay_cancel.load(Ordering::Relaxed) {
+                                let _ = sender.send(
+                                    b"data: {\"error\":\"the local stream was interrupted\"}\n\n"[..]
+                                        .to_vec(),
+                                );
+                            }
                             break;
                         }
                     }
                 }
-            })
-            .map_err(|error| format!("cannot relay the stream: {error}"))?;
+                hub.finish_chat(&relay_cancel);
+            });
+        if let Err(error) = relay {
+            self.hub.finish_chat(&cancel);
+            return Err(format!("cannot relay the stream: {error}"));
+        }
         let content_type = Header::from_bytes(
             &b"Content-Type"[..],
             &b"text/event-stream; charset=utf-8"[..],

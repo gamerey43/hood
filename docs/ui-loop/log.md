@@ -324,6 +324,32 @@ was removed afterwards. `cargo test --workspace`: 42/42.
 Limits: no interactive REPL (each `chat` is one turn), exporting again
 overwrites the same copy, and the CLI only talks to loopback.
 
+## R13 — stop a local reply
+
+Streaming made a slow model usable, but a wrong prompt or an over-long answer
+still had to finish before the next turn. Chat now has a real Stop.
+
+- `POST /api/hub/chat/stop` flags the active chat; the relay stops on its next
+  chunk, drops llama.cpp's response (closing the connection ends generation) and
+  finishes the chunked body without an error event. A chat owns one cancel flag;
+  `finish_chat` clears it only if no newer reply has taken the slot, and Unload
+  stops any reply before killing the runner.
+- The chat form renders **Stop** while a reply is streaming and keeps Send
+  disabled, so the state is visible rather than a spinner. Stop aborts the
+  browser `fetch` via `AbortController` and calls the stop route; the partial
+  assistant text stays in the transcript with a small “stopped” note, then Send
+  returns once the stream settles. The next turn includes that partial reply.
+- Two unit tests cover the idle no-op and the flag/cleanup handshake.
+
+Verified on the 8 GB M1 with Qwen2.5-0.5B Q4_K_M: a numbered-list reply was
+stopped after 1.5 s — the stream ended 0.15 s later with 15 token events, no
+error event, and the partial text (`1…7`) intact; `/api/hub/chat/stop` returned
+`stopped: true` during it and `stopped: false` afterwards. The next reply
+completed in 0.58 s, so the old generation had really stopped. In Chromium the
+Stop button appeared with Send disabled, clicked through to a stopped message
+and re-enabled Send; the following “Say hello in three words.” produced
+“Hello, how are you?”. `cargo test --workspace`: 44/44.
+
 ## Known gaps (not hidden)
 
 1. **GPU backend is correct but slow.** `GpuBackend` creates, writes, dispatches
@@ -343,5 +369,6 @@ overwrites the same copy, and the CLI only talks to loopback.
 7. Model hub: GGUF only (no safetensors/MLX/GPTQ/AWQ), single-file only (sharded
    quants are hidden), no HF token so gated repos cannot be downloaded, text-only
    (mmproj/vision is not fetched), and the runner is a pinned macOS arm64
-   prebuilt fetched over HTTPS without a separate checksum. Chat streams, but
-   there is no stop button or token counter yet.
+   prebuilt fetched over HTTPS without a separate checksum. Chat has a Stop
+   button, but it takes effect at the next chunk (prompt prefill is not interrupted
+   mid-chunk), and there is still no token counter.
