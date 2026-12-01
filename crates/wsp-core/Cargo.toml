@@ -1,0 +1,13 @@
+[package]
+name = "wsp-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Weight-space programming core: addressable weight store, graph IR, sessions, eval gate."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

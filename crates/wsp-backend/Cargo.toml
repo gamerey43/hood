@@ -1,0 +1,21 @@
+[package]
+name = "wsp-backend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Compute backends for the HOOD weight-space runtime: tiled CPU, optional wgpu/Metal."
+
+[features]
+default = []
+gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
+
+[dependencies]
+wsp-core.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+rayon.workspace = true
+wgpu = { workspace = true, optional = true }
+pollster = { workspace = true, optional = true }
+bytemuck = { workspace = true, optional = true }

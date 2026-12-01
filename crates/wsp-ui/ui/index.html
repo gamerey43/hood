@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HOOD · weight-space workbench</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app" id="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">HOOD</span>
+        <span class="brand-sub">weight-space workbench</span>
+      </div>
+      <div class="chips" id="chips" aria-label="runtime summary"></div>
+      <div class="version-block">
+        <span class="label">version</span>
+        <strong class="mono" id="version">—</strong>
+      </div>
+      <button type="button" class="icon-btn" data-action="refresh" aria-label="Refresh state" title="Refresh state">⟳</button>
+    </header>
+
+    <main class="grid">
+      <section class="pane" aria-labelledby="inspector-title">
+        <header class="pane-head">
+          <h2 id="inspector-title">Weights</h2>
+          <span class="pane-hint">what the model holds</span>
+        </header>
+        <div class="pane-body" id="inspector">
+          <div class="skeleton"></div>
+          <div class="skeleton short"></div>
+          <div class="skeleton"></div>
+        </div>
+      </section>
+
+      <section class="pane" aria-labelledby="editor-title">
+        <header class="pane-head">
+          <h2 id="editor-title">Edit</h2>
+          <span class="pane-hint">change a slice · undo any time</span>
+        </header>
+        <div class="pane-body" id="editor">
+          <div class="skeleton"></div>
+          <div class="skeleton"></div>
+          <div class="skeleton short"></div>
+        </div>
+      </section>
+
+      <section class="pane" aria-labelledby="console-title">
+        <header class="pane-head">
+          <h2 id="console-title">Check</h2>
+          <span class="pane-hint">did it pass · what moved</span>
+        </header>
+        <div class="pane-body" id="console">
+          <div class="skeleton"></div>
+          <div class="skeleton short"></div>
+          <div class="skeleton"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="statusbar" id="statusbar">
+      <span class="mono">connecting…</span>
+    </footer>
+  </div>
+
+  <div class="banner" id="banner" role="alert" hidden></div>
+
+  <div class="boot" id="boot" role="status" aria-live="polite">
+    <div class="boot-card">
+      <span class="boot-mark" aria-hidden="true"></span>
+      <div>
+        <strong>HOOD</strong>
+        <p>Loading the kitchen-lean model, its graph and check baseline…</p>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

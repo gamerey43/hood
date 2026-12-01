@@ -1,0 +1,83 @@
+{
+  "name": "kitchen-lean",
+  "seed": 20261201,
+  "dim": 16,
+  "vocab": 12,
+  "token_labels": ["·", "the", "pan", "heat", "salt", "fold", "simmer", "rest", "plate", "taste", "more", "done"],
+  "tolerance": 0.02,
+  "guard": { "max_abs": 64.0, "max_l2": 512.0, "reject_non_finite": true },
+  "hooks": [
+    {
+      "id": "clamp-out",
+      "kind": "clamp",
+      "enabled": true,
+      "limit": 3.0,
+      "description": "Clamp the routed activation to ±3.0 before the readout."
+    },
+    {
+      "id": "normalize-out",
+      "kind": "normalize",
+      "enabled": false,
+      "limit": 1.0,
+      "description": "Unit-normalise the activation before the readout."
+    }
+  ],
+  "probes": [
+    { "id": "sear-basic", "prompt": [1, 2, 3], "tolerance": 0.02 },
+    { "id": "fold-chain", "prompt": [5, 1, 2, 3], "tolerance": 0.02 },
+    { "id": "plate-recall", "prompt": [11, 0, 4], "tolerance": 0.02 }
+  ],
+  "graph": {
+    "output": "out",
+    "nodes": [
+      {
+        "id": "embed",
+        "label": "token embedding",
+        "inputs": [],
+        "op": { "op": "embed", "vocab": 12, "dim": 16, "module": "embed", "tensor": "table" }
+      },
+      {
+        "id": "norm",
+        "label": "rms norm",
+        "inputs": ["embed"],
+        "op": { "op": "rms_norm", "dim": 16, "eps": 0.00001 }
+      },
+      {
+        "id": "recall",
+        "label": "associative recall",
+        "inputs": ["norm"],
+        "op": { "op": "memory_read", "table": "recall", "value_dim": 16 }
+      },
+      {
+        "id": "cell",
+        "label": "recurrent cell",
+        "inputs": ["recall"],
+        "op": { "op": "recurrent", "dim": 16, "module": "cell" }
+      },
+      {
+        "id": "mix",
+        "label": "routed projection",
+        "inputs": ["cell"],
+        "op": { "op": "sparse", "in_dim": 16, "out_dim": 16, "experts": 2, "top_k": 1, "module": "mix" }
+      },
+      {
+        "id": "clamp",
+        "label": "verified guard",
+        "inputs": ["mix"],
+        "op": { "op": "guard", "hook": "clamp-out", "limit": 3.0 }
+      },
+      {
+        "id": "stabilize",
+        "label": "stability guard",
+        "inputs": ["clamp"],
+        "op": { "op": "guard", "hook": "normalize-out", "limit": 1.0 }
+      },
+      {
+        "id": "out",
+        "label": "readout",
+        "inputs": ["stabilize"],
+        "op": { "op": "linear", "in_dim": 16, "out_dim": 12, "module": "out", "weight": "w", "bias": "b" }
+      }
+    ]
+  }
+}

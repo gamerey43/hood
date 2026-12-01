@@ -1,0 +1,29 @@
+[package]
+name = "wsp-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "HOOD workbench: loopback JSON API plus a native WebKit shell for the instrument UI."
+
+[[bin]]
+name = "hood"
+path = "src/main.rs"
+
+[features]
+default = ["desktop"]
+desktop = ["dep:wry", "dep:tao"]
+gpu = ["wsp-runtime/gpu"]
+
+[dependencies]
+wsp-core.workspace = true
+wsp-runtime.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tiny_http.workspace = true
+wry = { workspace = true, optional = true }
+tao = { workspace = true, optional = true }
+
+[dev-dependencies]
+wsp-backend.workspace = true

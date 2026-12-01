@@ -1,0 +1,356 @@
+use std::io::Read;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::json;
+use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+use wsp_core::PatchOp;
+use wsp_runtime::Engine;
+
+use crate::assets;
+
+/// One engine behind a loopback-only HTTP surface. No auth because nothing
+/// leaves the machine; bind 127.0.0.1 only.
+pub struct WorkbenchServer {
+    engine: Arc<Mutex<Engine>>,
+    demo_latency_ms: u64,
+}
+
+pub struct RunningServer {
+    pub addr: SocketAddr,
+    handle: JoinHandle<()>,
+}
+
+impl RunningServer {
+    pub fn wait(self) {
+        let _ = self.handle.join();
+    }
+}
+
+impl WorkbenchServer {
+    pub fn new(engine: Engine) -> Self {
+        WorkbenchServer {
+            engine: Arc::new(Mutex::new(engine)),
+            demo_latency_ms: 0,
+        }
+    }
+
+    pub fn with_demo_latency(mut self, milliseconds: u64) -> Self {
+        self.demo_latency_ms = milliseconds;
+        self
+    }
+
+    pub fn engine(&self) -> Arc<Mutex<Engine>> {
+        self.engine.clone()
+    }
+
+    pub fn start(self, port: u16) -> Result<RunningServer, String> {
+        let server = Server::http(("127.0.0.1", port)).map_err(|error| error.to_string())?;
+        let addr = match server.server_addr() {
+            tiny_http::ListenAddr::IP(addr) => addr,
+            _ => return Err("the workbench binds TCP loopback only".to_string()),
+        };
+        let app = Arc::new(self);
+        let handle = thread::Builder::new()
+            .name("hood-workbench".to_string())
+            .spawn(move || {
+                for request in server.incoming_requests() {
+                    if let Err(error) = app.handle(request) {
+                        eprintln!("hood workbench: {error}");
+                    }
+                }
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(RunningServer { addr, handle })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Engine> {
+        match self.engine.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn handle(&self, mut request: Request) -> Result<(), String> {
+        let method = request.method().clone();
+        let url = request.url().to_string();
+        let mut body = Vec::new();
+        let _ = request.as_reader().read_to_end(&mut body);
+
+        let (path, query) = match url.split_once('?') {
+            Some((path, query)) => (path.to_string(), query.to_string()),
+            None => (url.clone(), String::new()),
+        };
+
+        match (method, path.as_str()) {
+            (Method::Get, "/") | (Method::Get, "/index.html") => respond(
+                request,
+                200,
+                "text/html; charset=utf-8",
+                assets::INDEX.as_bytes().to_vec(),
+            ),
+            (Method::Get, "/styles.css") => respond(
+                request,
+                200,
+                "text/css; charset=utf-8",
+                assets::STYLES.as_bytes().to_vec(),
+            ),
+            (Method::Get, "/app.js") => respond(
+                request,
+                200,
+                "text/javascript; charset=utf-8",
+                assets::APP.as_bytes().to_vec(),
+            ),
+            (Method::Get, "/favicon.svg") => respond(
+                request,
+                200,
+                "image/svg+xml",
+                assets::FAVICON.as_bytes().to_vec(),
+            ),
+            (Method::Get, "/api/health") => {
+                let engine = self.lock();
+                respond_json(
+                    request,
+                    200,
+                    &json!({"ok": true, "version": engine.version()}),
+                )
+            }
+            (Method::Get, "/api/state") => {
+                let engine = self.lock();
+                respond_json(request, 200, &json!({"ok": true, "state": engine.state()}))
+            }
+            (Method::Get, "/api/tensor") => self.read_tensor(request, &query),
+            (Method::Post, "/api/apply") => self.apply(request, &body),
+            (Method::Post, "/api/rollback") => {
+                self.throttle();
+                let mut engine = self.lock();
+                match engine.undo() {
+                    Ok(outcome) => respond_json(
+                        request,
+                        200,
+                        &json!({"ok": true, "rollback": outcome, "state": engine.state()}),
+                    ),
+                    Err(error) => respond_error(request, 409, &error.to_string()),
+                }
+            }
+            (Method::Post, "/api/hooks") => self.toggle_hook(request, &body),
+            (Method::Post, "/api/infer") => self.infer(request, &body),
+            (Method::Post, "/api/checkpoint") => {
+                let engine = self.lock();
+                match engine.save_checkpoint() {
+                    Ok(dir) => respond_json(
+                        request,
+                        200,
+                        &json!({"ok": true, "dir": dir.display().to_string(), "state": engine.state()}),
+                    ),
+                    Err(error) => respond_error(request, 500, &error.to_string()),
+                }
+            }
+            _ => respond_error(request, 404, "no such route"),
+        }
+    }
+
+    fn throttle(&self) {
+        if self.demo_latency_ms > 0 {
+            thread::sleep(Duration::from_millis(self.demo_latency_ms));
+        }
+    }
+
+    fn read_tensor(&self, request: Request, query: &str) -> Result<(), String> {
+        let params = parse_query(query);
+        let module = params.get("module").cloned().unwrap_or_default();
+        let tensor = params.get("tensor").cloned().unwrap_or_default();
+        let start = params
+            .get("start")
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(0);
+        let engine = self.lock();
+        let end = params
+            .get("end")
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or_else(|| {
+                engine
+                    .tensor_values(&module, &tensor, 0, 0)
+                    .map(|_| 0)
+                    .unwrap_or(0)
+            });
+        let total = engine
+            .store()
+            .tensor(&module, &tensor)
+            .map(|entry| entry.numel())
+            .unwrap_or(0);
+        let end = if end == 0 {
+            total.min(4096)
+        } else {
+            end.min(total)
+        };
+        match engine.tensor_values(&module, &tensor, start.min(end), end) {
+            Ok(values) => {
+                let stats = engine.tensor_stats(&module, &tensor).ok();
+                respond_json(
+                    request,
+                    200,
+                    &json!({
+                        "ok": true,
+                        "module": module,
+                        "tensor": tensor,
+                        "start": start,
+                        "total": total,
+                        "values": values,
+                        "stats": stats,
+                    }),
+                )
+            }
+            Err(error) => respond_error(request, 400, &error.to_string()),
+        }
+    }
+
+    fn apply(&self, request: Request, body: &[u8]) -> Result<(), String> {
+        #[derive(Deserialize)]
+        struct ApplyBody {
+            ops: Vec<PatchOp>,
+        }
+        self.throttle();
+        let parsed: ApplyBody = match serde_json::from_slice(body) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return respond_error(request, 400, &format!("invalid patch payload: {error}"));
+            }
+        };
+        let mut engine = self.lock();
+        match engine.apply(parsed.ops) {
+            Ok(outcome) => respond_json(
+                request,
+                200,
+                &json!({"ok": true, "outcome": outcome, "state": engine.state()}),
+            ),
+            Err(error) => respond_error(request, 422, &error.to_string()),
+        }
+    }
+
+    fn toggle_hook(&self, request: Request, body: &[u8]) -> Result<(), String> {
+        #[derive(Deserialize)]
+        struct HookBody {
+            hook_id: String,
+            enabled: bool,
+        }
+        self.throttle();
+        let parsed: HookBody = match serde_json::from_slice(body) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return respond_error(request, 400, &format!("invalid hook payload: {error}"));
+            }
+        };
+        let mut engine = self.lock();
+        match engine.toggle_hook(&parsed.hook_id, parsed.enabled) {
+            Ok(outcome) => respond_json(
+                request,
+                200,
+                &json!({"ok": true, "outcome": outcome, "state": engine.state()}),
+            ),
+            Err(error) => respond_error(request, 422, &error.to_string()),
+        }
+    }
+
+    fn infer(&self, request: Request, body: &[u8]) -> Result<(), String> {
+        #[derive(Deserialize)]
+        struct InferBody {
+            prompt: Vec<usize>,
+        }
+        self.throttle();
+        let parsed: InferBody = match serde_json::from_slice(body) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return respond_error(request, 400, &format!("invalid inference payload: {error}"));
+            }
+        };
+        let mut engine = self.lock();
+        match engine.infer(&parsed.prompt) {
+            Ok(run) => respond_json(
+                request,
+                200,
+                &json!({"ok": true, "run": run, "state": engine.state()}),
+            ),
+            Err(error) => respond_error(request, 422, &error.to_string()),
+        }
+    }
+}
+
+fn json_body(body: &[u8]) -> Result<serde_json::Value, String> {
+    serde_json::from_slice(body).map_err(|error| format!("invalid JSON body: {error}"))
+}
+
+fn parse_query(query: &str) -> std::collections::HashMap<String, String> {
+    let mut params = std::collections::HashMap::new();
+    for pair in query.split('&') {
+        if let Some((key, value)) = pair.split_once('=') {
+            params.insert(percent_decode(key), percent_decode(value));
+        }
+    }
+    params
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' if index + 2 < bytes.len() => {
+                let hex = &value[index + 1..index + 3];
+                match u8::from_str_radix(hex, 16) {
+                    Ok(byte) => {
+                        out.push(byte);
+                        index += 3;
+                    }
+                    Err(_) => {
+                        out.push(bytes[index]);
+                        index += 1;
+                    }
+                }
+            }
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn respond(request: Request, status: u16, content_type: &str, body: Vec<u8>) -> Result<(), String> {
+    let header = Header::from_bytes(&b"Content-Type"[..], content_type.as_bytes())
+        .map_err(|_| "cannot build content-type header".to_string())?;
+    let cache = Header::from_bytes(&b"Cache-Control"[..], &b"no-store"[..])
+        .map_err(|_| "cannot build cache header".to_string())?;
+    request
+        .respond(
+            Response::from_data(body)
+                .with_status_code(StatusCode(status))
+                .with_header(header)
+                .with_header(cache),
+        )
+        .map_err(|error| error.to_string())
+}
+
+fn respond_json<T: serde::Serialize>(
+    request: Request,
+    status: u16,
+    value: &T,
+) -> Result<(), String> {
+    let body = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+    respond(request, status, "application/json; charset=utf-8", body)
+}
+
+fn respond_error(request: Request, status: u16, message: &str) -> Result<(), String> {
+    let body = serde_json::to_vec(&json!({"ok": false, "error": message}))
+        .map_err(|error| error.to_string())?;
+    respond(request, status, "application/json; charset=utf-8", body)
+}
