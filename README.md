@@ -89,8 +89,12 @@ three-pane workbench stays fixed. The native window opens at 1440×900 with a
 The demo model is deterministic and synthetic — a splitmix64 embedding, RMSNorm,
 token-keyed associative memory, gated recurrent cell, sparse experts, two guard
 hooks, and a readout. It genuinely executes: the numbers in the UI are engine
-output, not fixtures. Good first edits are documented in
-[the demo manifest](models/kitchen.json).
+output, not fixtures. The manifest defines its tensors, probes, and hooks.
+
+A good first edit is `cell.value`, slice `0..4`, values
+`0.05, -0.05, 0.05, -0.05` — it commits with a small drift. The same slice with
+`50, 50, 50, 50` is blocked by the L2 guard; `10, -10, 10, -10` is rejected by
+the probe gate.
 
 ## Models and local chat
 
