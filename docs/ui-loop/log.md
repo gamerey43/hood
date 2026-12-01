@@ -302,6 +302,28 @@ hello in five words” streamed back “Hello, how may I assist you?”. The ove
 
 Screenshots: `r13-hub-simplified.png` (Discover, no toggle), `r13-installed.png`.
 
+## R12 — save a copy + terminal model session
+
+Loading a model was already one click; getting it back out and driving it
+without a browser was not.
+
+- `POST /api/hub/export` copies an installed GGUF to
+  `~/Library/Application Support/HOOD/exports/<owner>__<repo>/<file>` and returns
+  the path; Installed cards gained **Save copy**, which flashes that path.
+- `wsp-ui/src/client.rs` makes the binary a client too: `hood models`, `load`,
+  `unload`, `export` and a streaming `chat`, all against a running
+  `--headless` server (default port 8812, `--port` overrides). `hood chat` prints
+  `choices[0].delta.content` as it arrives, so it can be piped.
+
+Verified: `hood models` listed the Qwen Q4_K_M and marked it `*` after
+`hood load`; `hood chat "In one short sentence, what are you?"` printed
+“I am Qwen, a large language model created by Alibaba Cloud.”; `hood export`
+wrote the 491 MB copy and the UI Save copy flashed the same path; the test copy
+was removed afterwards. `cargo test --workspace`: 42/42.
+
+Limits: no interactive REPL (each `chat` is one turn), exporting again
+overwrites the same copy, and the CLI only talks to loopback.
+
 ## Known gaps (not hidden)
 
 1. **GPU backend is correct but slow.** `GpuBackend` creates, writes, dispatches

@@ -1504,6 +1504,7 @@ function installedHtml() {
                 ? '<button type="button" class="btn" data-action="hub-unload">Unload</button>'
                 : `<button type="button" class="btn primary" data-action="hub-load" data-id="${escapeHtml(model.id)}" ${hub.loading ? 'disabled' : ''}>${hub.loading === model.id ? 'Loading…' : 'Load'}</button>`
             }
+            <button type="button" class="btn ghost" data-action="hub-export" data-id="${escapeHtml(model.id)}">Save copy</button>
             <button type="button" class="btn ghost" data-action="hub-delete" data-id="${escapeHtml(model.id)}" ${model.loaded ? 'disabled' : ''}>Delete</button>
           </div>
         </div>`,
@@ -1679,6 +1680,15 @@ async function hubUnload() {
   }
 }
 
+async function hubExport(id) {
+  try {
+    const payload = await api('/api/hub/export', { method: 'POST', body: JSON.stringify({ id }) });
+    flash(`Saved a copy to ${payload.path}`, 'pass');
+  } catch (error) {
+    flash(error.message, 'fail');
+  }
+}
+
 async function hubDelete(id) {
   const model = hub.models.find((entry) => entry.id === id);
   if (!model) return;
@@ -1824,6 +1834,8 @@ function wire() {
       hubUnload();
     } else if (action === 'hub-delete') {
       hubDelete(trigger.dataset.id);
+    } else if (action === 'hub-export') {
+      hubExport(trigger.dataset.id);
     }
   });
   document.addEventListener('submit', (event) => {

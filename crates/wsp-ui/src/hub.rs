@@ -426,6 +426,26 @@ impl Hub {
         Ok(json!({ "ok": true, "library": self.library() }))
     }
 
+    /// Writes a copy of a downloaded model under `exports/`, mirroring its
+    /// library path, and returns where it landed.
+    pub fn export(&self, id: &str) -> Result<Value, String> {
+        let source = self.resolve_model(id)?;
+        let relative = source
+            .strip_prefix(&self.models_dir)
+            .map_err(|_| "model is outside the library".to_string())?;
+        let target = self.root.join("exports").join(relative);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        fs::copy(&source, &target).map_err(|error| format!("cannot save a copy: {error}"))?;
+        let size = fs::metadata(&target).map(|meta| meta.len()).unwrap_or(0);
+        Ok(json!({
+            "ok": true,
+            "path": target.display().to_string(),
+            "size": size,
+        }))
+    }
+
     fn resolve_model(&self, id: &str) -> Result<PathBuf, String> {
         if id.contains("..") || id.starts_with('/') {
             return Err("invalid model id".into());

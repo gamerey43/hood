@@ -213,6 +213,16 @@ impl WorkbenchServer {
                     Err(error) => respond_error(request, 400, &error),
                 }
             }
+            (Method::Post, "/api/hub/export") => {
+                let value = match json_body(&body) {
+                    Ok(value) => value,
+                    Err(error) => return respond_error(request, 400, &error),
+                };
+                match self.hub.export(value["id"].as_str().unwrap_or_default()) {
+                    Ok(payload) => respond_json(request, 200, &payload),
+                    Err(error) => respond_error(request, 400, &error),
+                }
+            }
             (Method::Post, "/api/hub/load") => {
                 let value = match json_body(&body) {
                     Ok(value) => value,

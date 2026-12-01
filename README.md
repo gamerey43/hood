@@ -15,6 +15,7 @@ products/HOOD
 ├── crates/wsp-runtime   engine lifecycle, lineage, checkpoints, telemetry, workbench state
 ├── crates/wsp-ui        loopback HTTP API + embedded UI + native WebKit shell
 │                        hub.rs: Hugging Face browse, downloads, llama.cpp runner
+│                        client.rs: terminal model session (`hood chat`, `hood export`)
 ├── models/kitchen.json  demo model manifest (dim 16, vocab 12, 3 probes, 2 hooks)
 └── docs/ui-loop         design log, audit script, review screenshots
 ```
@@ -85,6 +86,35 @@ AWQ repos are not. Sharded `-00001-of-0000N` GGUFs are filtered out (one file pe
 model), gated repos need a token HOOD does not collect, `mmproj`/vision
 projectors are not downloaded, one model is loaded at a time, and the runner URL
 is Apple Silicon only. Integrity is HTTPS only, with no separate checksum.
+
+## Headless model session
+
+A running server (`hood --headless --port 8812`) is also a small model session
+API, and the `hood` binary doubles as its terminal client. Every command is just
+a call to the loopback routes, so another agent can drive the same session.
+
+```sh
+hood models                                  # id · quant · size · fit, * = loaded
+hood load Qwen__Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_k_m.gguf
+hood chat "Explain what a tensor is in one sentence."
+hood export Qwen__Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_k_m.gguf
+hood unload
+```
+
+`hood chat` streams tokens to stdout as they arrive. `hood export` saves a copy
+under `~/Library/Application Support/HOOD/exports/<owner>__<repo>/<file>` and
+prints the path; the Installed cards have the same **Save copy** action. The
+routes are plain HTTP when a script would rather use curl:
+
+```sh
+curl -s 127.0.0.1:8812/api/hub/library
+curl -s -X POST 127.0.0.1:8812/api/hub/load -H 'content-type: application/json' -d '{"id":"…"}'
+curl -sN -X POST 127.0.0.1:8812/api/hub/chat/stream -H 'content-type: application/json' \
+  -d '{"messages":[{"role":"user","content":"hi"}]}'
+curl -s -X POST 127.0.0.1:8812/api/hub/export -H 'content-type: application/json' -d '{"id":"…"}'
+```
+
+These routes are unauthenticated by design and bind `127.0.0.1` only.
 
 ## Edit lifecycle
 

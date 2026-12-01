@@ -52,7 +52,9 @@ fn parse_args() -> Result<Args, String> {
                      --headless            serve the UI without a native window\n\
                      --port <n>            loopback port (0 = ephemeral)\n\
                      --demo-latency <ms>   delay apply/infer responses to show pending states\n\
-                     --checkpoints <dir>   where save/restore writes (default ./checkpoints)"
+                     --checkpoints <dir>   where save/restore writes (default ./checkpoints)\n\n\
+                     model session (against a running headless server):\n\
+                     hood models | load <id> | unload | export <id> | chat <prompt> [--port 8812]"
                 );
                 std::process::exit(0);
             }
@@ -63,6 +65,16 @@ fn parse_args() -> Result<Args, String> {
 }
 
 fn main() {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(command) = raw.first() {
+        if wsp_ui::client::is_command(command) {
+            if let Err(error) = wsp_ui::client::run(raw) {
+                eprintln!("hood: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+    }
     let args = match parse_args() {
         Ok(args) => args,
         Err(error) => {

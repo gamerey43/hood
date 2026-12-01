@@ -5,6 +5,7 @@
 //! review opens, so the reviewed surface is the shipped surface.
 
 pub mod assets;
+pub mod client;
 pub mod hub;
 pub mod server;
 
