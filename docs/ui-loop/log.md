@@ -238,6 +238,29 @@ Verified end to end on this Mac (8 GB M1)
 Screenshots: `r11-models-1280.png` (discover + quants), `r11-final-chat.png`
 (installed + local chat), `r11-narrow-475.png`.
 
+## R10 — token streaming in local chat
+
+A 0.5B model answers in a couple of seconds, but a larger one takes long enough
+that a single reply at the end reads as a hang. Chat now paints each token.
+
+- `POST /api/hub/chat/stream` opens llama.cpp's own SSE stream (`stream: true`),
+  relays it byte-for-byte through a channel-backed `Read` into a chunked
+  `text/event-stream` response, and closes when the model stops.
+- The browser reads the body with `fetch`/`ReadableStream`, parses `data:` events,
+  appends `choices[0].delta.content` to the live assistant bubble (with a blinking
+  caret), and scrolls as text arrives. Transient re-renders keep partial text
+  because the message object is updated per token.
+- Fixed while testing: the request history was built before pushing the current
+  prompt, so every message after the first went out without the user turn and
+  could return an empty reply.
+
+Verified on the 8 GB M1 with Qwen2.5-0.5B Q4_K_M: 133-token reply arrived over
+0.40 → 2.76 s (`read1` arrivals, not one buffered blob); in the UI the answer grew
+0 → 399 → 881 → 1,280 characters while the caret ran, then settled with Send
+re-enabled and a coherent ending. `cargo test --workspace`: 42/42.
+
+Screenshot: `r12-streaming.png`.
+
 ## R11 — hub pass: one obvious path
 
 After living with the hub, the parts that existed for hypothetical cases were

@@ -77,8 +77,8 @@ stays offline.
   **Install runner** (17 MB) from github.com/ggml-org/llama.cpp releases into
   `~/Library/Application Support/HOOD/engine/`. Loading a model spawns
   `llama-server` on a free loopback port with `-c 4096 -ngl 99 --no-webui`;
-  Unload kills it. Chat proxies the last 12 messages to that server and shows a
-  single non-streaming reply (max 512 new tokens).
+  Unload kills it. Chat sends the last 12 messages to that server and streams the
+  reply token by token (chunked `text/event-stream`, max 512 new tokens).
 
 Honest scope: only single-file **GGUF** is runnable — safetensors, MLX, GPTQ and
 AWQ repos are not. Sharded `-00001-of-0000N` GGUFs are filtered out (one file per

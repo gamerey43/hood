@@ -544,7 +544,8 @@ body.library-open { overflow: hidden; }
 .hub-msg.user { align-self: flex-end; background: var(--accent-soft); border: 1px solid rgba(217, 160, 91, 0.28); color: #f0dcc2; }
 .hub-msg.assistant { align-self: flex-start; background: var(--surface-2); border: 1px solid var(--line); color: var(--text-2); }
 .hub-msg.error { border-color: rgba(217, 112, 112, 0.4); color: #e6b6b6; }
-.hub-msg.typing { color: var(--text-3); font-style: italic; }
+.hub-msg.streaming::after { content: '▍'; margin-left: 1px; color: var(--accent); animation: hub-caret 1s steps(1) infinite; }
+@keyframes hub-caret { 50% { opacity: 0; } }
 .hub-chat-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: end; padding-top: 8px; border-top: 1px solid var(--line); }
 .hub-chat-form textarea { min-height: 40px; max-height: 120px; }
 

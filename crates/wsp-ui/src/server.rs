@@ -239,17 +239,12 @@ impl WorkbenchServer {
                     &json!({"ok": true, "loaded": null, "models": self.hub.library()}),
                 )
             }
-            (Method::Post, "/api/hub/chat") => {
+            (Method::Post, "/api/hub/chat/stream") => {
                 let value = match json_body(&body) {
                     Ok(value) => value,
                     Err(error) => return respond_error(request, 400, &error),
                 };
-                let messages = value["messages"].clone();
-                let max_tokens = value["max_tokens"].as_u64().unwrap_or(512) as u32;
-                match self.hub.chat(&messages, max_tokens) {
-                    Ok(payload) => respond_json(request, 200, &payload),
-                    Err(error) => respond_error(request, 422, &error),
-                }
+                self.chat_stream(request, &value["messages"].clone())
             }
             (Method::Post, "/api/hub/engine/install") => match self.hub.install_engine() {
                 Ok(payload) => respond_json(request, 200, &payload),
@@ -257,6 +252,55 @@ impl WorkbenchServer {
             },
             _ => respond_error(request, 404, "no such route"),
         }
+    }
+
+    /// Relays llama.cpp's server-sent events with chunked transfer encoding so
+    /// the browser can paint each token instead of waiting for the whole reply.
+    fn chat_stream(&self, request: Request, messages: &serde_json::Value) -> Result<(), String> {
+        let upstream = match self.hub.chat_stream(messages) {
+            Ok(response) => response,
+            Err(error) => return respond_error(request, 422, &error),
+        };
+        let (sender, receiver) = std::sync::mpsc::channel::<Vec<u8>>();
+        thread::Builder::new()
+            .name("hood-chat-stream".to_string())
+            .spawn(move || {
+                let mut reader = upstream.into_reader();
+                let mut buffer = [0u8; 2048];
+                loop {
+                    match reader.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(count) => {
+                            if sender.send(buffer[..count].to_vec()).is_err() {
+                                break;
+                            }
+                        }
+                        Err(_) => {
+                            let _ = sender.send(
+                                b"data: {\"error\":\"the local stream was interrupted\"}\n\n"[..]
+                                    .to_vec(),
+                            );
+                            break;
+                        }
+                    }
+                }
+            })
+            .map_err(|error| format!("cannot relay the stream: {error}"))?;
+        let content_type = Header::from_bytes(
+            &b"Content-Type"[..],
+            &b"text/event-stream; charset=utf-8"[..],
+        )
+        .map_err(|_| "cannot build content-type header".to_string())?;
+        let cache = Header::from_bytes(&b"Cache-Control"[..], &b"no-store"[..])
+            .map_err(|_| "cannot build cache header".to_string())?;
+        let response = Response::new(
+            StatusCode(200),
+            vec![content_type, cache],
+            ChannelReader::new(receiver),
+            None,
+            None,
+        );
+        request.respond(response).map_err(|error| error.to_string())
     }
 
     fn throttle(&self) {
@@ -453,6 +497,43 @@ fn respond_json<T: serde::Serialize>(
 ) -> Result<(), String> {
     let body = serde_json::to_vec(value).map_err(|error| error.to_string())?;
     respond(request, status, "application/json; charset=utf-8", body)
+}
+
+/// Blocking reader over a channel: tiny_http pulls whatever the relay thread
+/// has forwarded and writes it out immediately as a chunk.
+struct ChannelReader {
+    receiver: std::sync::mpsc::Receiver<Vec<u8>>,
+    buffer: Vec<u8>,
+    offset: usize,
+}
+
+impl ChannelReader {
+    fn new(receiver: std::sync::mpsc::Receiver<Vec<u8>>) -> Self {
+        ChannelReader {
+            receiver,
+            buffer: Vec::new(),
+            offset: 0,
+        }
+    }
+}
+
+impl std::io::Read for ChannelReader {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        while self.offset >= self.buffer.len() {
+            match self.receiver.recv() {
+                Ok(chunk) if chunk.is_empty() => return Ok(0),
+                Ok(chunk) => {
+                    self.buffer = chunk;
+                    self.offset = 0;
+                }
+                Err(_) => return Ok(0),
+            }
+        }
+        let take = out.len().min(self.buffer.len() - self.offset);
+        out[..take].copy_from_slice(&self.buffer[self.offset..self.offset + take]);
+        self.offset += take;
+        Ok(take)
+    }
 }
 
 fn respond_error(request: Request, status: u16, message: &str) -> Result<(), String> {

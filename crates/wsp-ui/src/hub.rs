@@ -504,7 +504,9 @@ impl Hub {
         }
     }
 
-    pub fn chat(&self, messages: &Value, max_tokens: u32) -> Result<Value, String> {
+    /// Opens a streaming completion. The caller forwards the chunked
+    /// OpenAI-style SSE body to the browser so tokens appear as they arrive.
+    pub fn chat_stream(&self, messages: &Value) -> Result<ureq::Response, String> {
         let port = self
             .runtime_lock()
             .as_ref()
@@ -512,28 +514,15 @@ impl Hub {
             .ok_or_else(|| "no model is loaded".to_string())?;
         let body = json!({
             "messages": messages,
-            "max_tokens": max_tokens.clamp(16, 2048),
+            "max_tokens": 512,
             "temperature": 0.7,
-            "stream": false,
+            "stream": true,
         });
-        let response = ureq::post(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
+        ureq::post(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
             .set("User-Agent", USER_AGENT)
             .timeout(Duration::from_secs(240))
             .send_json(body)
-            .map_err(|error| format!("inference failed: {error}"))?;
-        let data: Value = response
-            .into_json()
-            .map_err(|error| format!("unreadable completion: {error}"))?;
-        let reply = data["choices"][0]["message"]["content"]
-            .as_str()
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        Ok(json!({
-            "ok": true,
-            "reply": reply,
-            "timings": data.get("timings").cloned().unwrap_or(Value::Null),
-        }))
+            .map_err(|error| format!("inference failed: {error}"))
     }
 
     pub fn install_engine(&self) -> Result<Value, String> {

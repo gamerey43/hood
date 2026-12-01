@@ -1522,13 +1522,15 @@ function chatHtml() {
     return '<div class="hub-placeholder"><h3>Chat</h3><p class="hint">Load a model and it runs on this Mac — no API key, no cloud.</p></div>';
   }
   const messages = hub.messages
-    .map((message) => `<div class="hub-msg ${message.role} ${message.error ? 'error' : ''}">${escapeHtml(message.content)}</div>`)
+    .map((message, index) => {
+      const streaming = hub.chatBusy && index === hub.messages.length - 1 && message.role === 'assistant';
+      return `<div class="hub-msg ${message.role} ${message.error ? 'error' : ''}${streaming ? ' streaming' : ''}" id="hub-msg-${index}">${escapeHtml(message.content)}</div>`;
+    })
     .join('');
   return `<div class="hub-chat">
     <div class="hub-chat-head"><h3>${escapeHtml(shortName(hub.loaded.id))}</h3><span>127.0.0.1 · local</span></div>
     <div class="hub-messages" id="hub-messages">
       ${messages || '<p class="hint">Ask it anything. Everything stays on this machine.</p>'}
-      ${hub.chatBusy ? '<div class="hub-msg assistant typing">thinking…</div>' : ''}
     </div>
     <form class="hub-chat-form" data-role="hub-chat">
       <textarea id="hub-chat-input" rows="2" placeholder="Message ${escapeHtml(shortName(hub.loaded.id))}…">${escapeHtml(hub.draft)}</textarea>
@@ -1690,23 +1692,78 @@ async function hubDelete(id) {
   }
 }
 
+function streamScroll() {
+  const list = $('#hub-messages');
+  if (list) list.scrollTop = list.scrollHeight;
+}
+
 async function hubSendChat() {
   const input = $('#hub-chat-input');
   const text = input ? input.value.trim() : '';
   if (!text || hub.chatBusy || !hub.loaded) return;
+  const history = hub.messages
+    .filter((message) => message.content && !message.error)
+    .slice(-11)
+    .map((message) => ({ role: message.role, content: message.content }));
+  history.push({ role: 'user', content: text });
   hub.messages.push({ role: 'user', content: text });
+  hub.messages.push({ role: 'assistant', content: '' });
+  const index = hub.messages.length - 1;
   hub.draft = '';
   hub.chatBusy = true;
   renderModels();
-  const messages = hub.messages.slice(-12).map((message) => ({ role: message.role, content: message.content }));
+  let content = '';
   try {
-    const payload = await api('/api/hub/chat', {
+    const response = await fetch('/api/hub/chat/stream', {
       method: 'POST',
-      body: JSON.stringify({ messages, max_tokens: 512 }),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: history, max_tokens: 512 }),
     });
-    hub.messages.push({ role: 'assistant', content: payload.reply || '(empty reply)' });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      throw new Error(payload.error || `the local model refused the request (${response.status})`);
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+      let split = buffer.indexOf('\n\n');
+      while (split !== -1) {
+        const event = buffer.slice(0, split);
+        buffer = buffer.slice(split + 2);
+        split = buffer.indexOf('\n\n');
+        for (const line of event.split('\n')) {
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (!data || data === '[DONE]') continue;
+          let chunk;
+          try {
+            chunk = JSON.parse(data);
+          } catch {
+            continue;
+          }
+          if (chunk.error) throw new Error(chunk.error);
+          const delta = chunk.choices && chunk.choices[0] && chunk.choices[0].delta && chunk.choices[0].delta.content;
+          if (!delta) continue;
+          content += delta;
+          hub.messages[index].content = content;
+          const node = $(`#hub-msg-${index}`);
+          if (node) node.textContent = content;
+          streamScroll();
+        }
+      }
+    }
+    hub.messages[index].content = content || '(empty reply)';
   } catch (error) {
-    hub.messages.push({ role: 'assistant', content: error.message, error: true });
+    if (content) {
+      hub.messages[index].content = content;
+    } else {
+      hub.messages[index].content = error.message;
+      hub.messages[index].error = true;
+    }
   } finally {
     hub.chatBusy = false;
     renderModels();
