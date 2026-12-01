@@ -3,7 +3,10 @@
 Weight-space surgery for a small language model, with every edit staged, checked
 against a probe baseline, and committed only when it passes. The workbench is a
 hand-built instrument UI served on loopback and shown either in a native WebKit
-window (`wry` + `tao`) or in any browser via `--headless`.
+window (`wry` + `tao`) or in any browser via `--headless`. A **Models** overlay
+adds an LM Studio-style library: browse Hugging Face GGUF repos, see which
+quantisations this Mac can actually run, download them, load one locally and
+chat with it through llama.cpp.
 
 ```
 products/HOOD
@@ -11,6 +14,7 @@ products/HOOD
 ├── crates/wsp-backend   compute backends (tiled CPU; optional wgpu) and shared interpreter
 ├── crates/wsp-runtime   engine lifecycle, lineage, checkpoints, telemetry, workbench state
 ├── crates/wsp-ui        loopback HTTP API + embedded UI + native WebKit shell
+│                        hub.rs: Hugging Face browse, downloads, llama.cpp runner
 ├── models/kitchen.json  demo model manifest (dim 16, vocab 12, 3 probes, 2 hooks)
 └── docs/ui-loop         design log, audit script, review screenshots
 ```
@@ -52,6 +56,35 @@ loading, boot error with cause + retry, pending apply (`Checking…`), blocked b
 the safety guard, rejected by the probe gate, saved, and undone. Empty states exist
 for a model without tables/hooks/probes. Colour is never the only signal: every
 chip carries text, and pass/fail/warn also differ in border and background.
+
+## Models (local GGUF runner)
+
+The top-bar **Models** button opens a library backed by Hugging Face and
+llama.cpp. It is the only part of HOOD that uses the network; the core engine
+stays offline.
+
+- **Discover** queries the Hugging Face API for GGUF repos (text models only),
+  then reads each repo's file list, sizes and quantisation labels. Paste an
+  `owner/repo` id to open one directly.
+- **Fit** uses total RAM `R` from `hw.memsize`. A quant "Runs well" when
+  `0.70·R − size ≥ 1.5 GB`, is a "Tight fit" when the headroom is at least
+  0.4 GB, and is "Too large" otherwise. Discover lists only repos with at least
+  one quant that is not too large.
+- **Download** streams into `~/Library/Application Support/HOOD/models/<owner>__<repo>/`
+  with byte progress and a Cancel button. Bytes land in `.part`, are renamed on
+  completion, and a small `.json` sidecar records the source repo.
+- **Runner**: a pinned llama.cpp `b12900` build for macOS arm64, downloaded by
+  **Install runner** (17 MB) from github.com/ggml-org/llama.cpp releases into
+  `~/Library/Application Support/HOOD/engine/`. Loading a model spawns
+  `llama-server` on a free loopback port with `-c 4096 -ngl 99 --no-webui`;
+  Unload kills it. Chat proxies the last 12 messages to that server and shows a
+  single non-streaming reply (max 512 new tokens).
+
+Honest scope: only single-file **GGUF** is runnable — safetensors, MLX, GPTQ and
+AWQ repos are not. Sharded `-00001-of-0000N` GGUFs are filtered out (one file per
+model), gated repos need a token HOOD does not collect, `mmproj`/vision
+projectors are not downloaded, one model is loaded at a time, and the runner URL
+is Apple Silicon only. Integrity is HTTPS only, with no separate checksum.
 
 ## Edit lifecycle
 

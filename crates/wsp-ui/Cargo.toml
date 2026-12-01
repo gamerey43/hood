@@ -24,6 +24,7 @@ serde_json.workspace = true
 tiny_http.workspace = true
 wry = { workspace = true, optional = true }
 tao = { workspace = true, optional = true }
+ureq = { version = "2", features = ["json"] }
 
 [dev-dependencies]
 wsp-backend.workspace = true

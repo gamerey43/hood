@@ -1156,6 +1156,10 @@ function selectTensor(module, tensor) {
 function onFieldInput(event) {
   const target = event.target;
   if (!target || !target.id) return;
+  if (target.id === 'hub-chat-input') {
+    hub.draft = target.value;
+    return;
+  }
   if (!app.draft) return;
   const map = {
     'slice-input': 'slice',
@@ -1215,6 +1219,16 @@ function onFieldChange(event) {
 }
 
 function onKeydown(event) {
+  if (event.key === 'Escape' && hub.open) {
+    event.preventDefault();
+    closeModels();
+    return;
+  }
+  if (event.key === 'Enter' && !event.shiftKey && event.target && event.target.id === 'hub-chat-input') {
+    event.preventDefault();
+    hubSendChat();
+    return;
+  }
   const modifier = event.metaKey || event.ctrlKey;
   if (!modifier) return;
   const key = event.key.toLowerCase();
@@ -1246,6 +1260,457 @@ function fillValues(kind) {
     app.draft.values = values.join(', ');
   }
   render();
+}
+
+/* -------------------------------------------------------------- model hub */
+
+const hub = {
+  open: false,
+  system: null,
+  query: '',
+  results: [],
+  facets: {},
+  pending: 0,
+  selected: null,
+  detail: null,
+  detailBusy: false,
+  error: '',
+  jobs: [],
+  models: [],
+  loaded: null,
+  tab: 'discover',
+  messages: [],
+  draft: '',
+  chatBusy: false,
+  loading: null,
+  installing: false,
+  poll: null,
+};
+
+const FIT_LABEL = { fits: 'Runs well', tight: 'Tight fit', 'too-big': 'Too large' };
+const FIT_CLASS = { fits: 'pass', tight: 'warn', 'too-big': 'fail' };
+
+function fitBadge(fit) {
+  const tone = FIT_CLASS[fit] || 'idle';
+  return `<span class="fit-badge ${tone}">${escapeHtml(FIT_LABEL[fit] || fit || 'Unknown')}</span>`;
+}
+
+function shortName(id) {
+  return String(id || '').split('/').pop().replace(/\.gguf$/, '');
+}
+
+function fitRank(fit) {
+  return { fits: 0, tight: 1, 'too-big': 2 }[fit] ?? 2;
+}
+
+function bestFile(files) {
+  return [...(files || [])].sort((a, b) => fitRank(a.fit) - fitRank(b.fit) || a.size - b.size)[0] || null;
+}
+
+function count(value) {
+  if (value >= 1e6) return `${(value / 1e6).toFixed(1)}M`;
+  if (value >= 1e3) return `${Math.round(value / 1e3)}k`;
+  return String(value || 0);
+}
+
+async function openModels() {
+  hub.open = true;
+  $('#library').hidden = false;
+  document.body.classList.add('library-open');
+  await refreshHub();
+  renderModels();
+  if (!hub.results.length) searchHub('');
+  if (!hub.poll) hub.poll = setInterval(pollHub, 1200);
+}
+
+function closeModels() {
+  hub.open = false;
+  const sheet = $('#library');
+  if (sheet) sheet.hidden = true;
+  document.body.classList.remove('library-open');
+  if (hub.poll) {
+    clearInterval(hub.poll);
+    hub.poll = null;
+  }
+}
+
+async function refreshHub() {
+  try {
+    const [system, library] = await Promise.all([api('/api/hub/system'), api('/api/hub/library')]);
+    hub.system = system;
+    hub.loaded = system.loaded || null;
+    hub.models = library.models || [];
+  } catch (error) {
+    hub.error = error.message;
+  }
+}
+
+async function searchHub(query) {
+  hub.query = query;
+  hub.error = '';
+  if (query.includes('/')) {
+    hub.selected = query.trim();
+    hub.results = [];
+    hub.facets = {};
+    hub.pending = 0;
+    renderModels();
+    openRepo(hub.selected);
+    return;
+  }
+  try {
+    const payload = await api(`/api/hub/search?q=${encodeURIComponent(query)}`);
+    hub.results = payload.results || [];
+    hub.pending = hub.results.length;
+    renderModels();
+    loadFacets();
+  } catch (error) {
+    hub.error = error.message;
+    renderModels();
+  }
+  const input = $('#hub-query');
+  if (input && document.activeElement !== input) input.focus();
+}
+
+function loadFacets() {
+  const targets = hub.results.filter((result) => !hub.facets[result.id]);
+  hub.pending = targets.length;
+  renderResultsInto();
+  targets.forEach((result) => {
+    api(`/api/hub/files?repo=${encodeURIComponent(result.id)}`)
+      .then((payload) => {
+        hub.facets[result.id] = { best: bestFile(payload.files) };
+      })
+      .catch(() => {
+        hub.facets[result.id] = { error: true };
+      })
+      .finally(() => {
+        hub.pending = Math.max(0, hub.pending - 1);
+        if (hub.open && hub.tab === 'discover') renderResultsInto();
+      });
+  });
+}
+
+async function openRepo(repo) {
+  hub.selected = repo;
+  hub.detail = null;
+  hub.detailBusy = true;
+  hub.error = '';
+  renderModels();
+  try {
+    hub.detail = await api(`/api/hub/files?repo=${encodeURIComponent(repo)}`);
+  } catch (error) {
+    hub.error = error.message;
+  } finally {
+    hub.detailBusy = false;
+    renderModels();
+  }
+}
+
+function runnableResults() {
+  return hub.results.filter((result) => {
+    const facet = hub.facets[result.id];
+    return facet && facet.best && facet.best.fit !== 'too-big';
+  });
+}
+
+function resultsHtml() {
+  const results = runnableResults();
+  if (!results.length) {
+    if (hub.pending) return '<div class="empty">Checking which of these fit…</div>';
+    return `<div class="empty">${hub.query ? 'No runnable GGUF repo matched. Try a broader name, or paste a repo id with its owner.' : 'Type a model name above.'}</div>`;
+  }
+  return results
+    .map((result) => {
+      const best = hub.facets[result.id].best;
+      return `<button type="button" class="hub-card ${hub.selected === result.id ? 'selected' : ''}" data-action="hub-open" data-repo="${escapeHtml(result.id)}">
+        <span class="hub-card-id">${escapeHtml(result.id)}</span>
+        <span class="hub-card-meta">${count(result.downloads)} downloads · ${escapeHtml(best.quant)} ${fmt.bytes(best.size)}</span>
+        <span class="hub-card-fit">${fitBadge(best.fit)}</span>
+      </button>`;
+    })
+    .join('');
+}
+
+function detailHtml() {
+  if (hub.detailBusy) return '<div class="empty">Reading the repo…</div>';
+  if (!hub.detail) {
+    return `<div class="hub-placeholder">
+      <h3>Pick a model</h3>
+      <p class="hint">Search above, or paste a repo id such as <code>Qwen/Qwen2.5-0.5B-Instruct-GGUF</code>.</p>
+      <p class="hint">HOOD lists single-file GGUF repos — the format llama.cpp runs locally — and hides any repo with nothing that fits this Mac's memory.</p>
+    </div>`;
+  }
+  const repo = hub.detail.repo;
+  const files = hub.detail.files || [];
+  const rows = files.length
+    ? files
+        .map((file) => {
+          const job = hub.jobs.find((entry) => entry.repo === repo.id && entry.file === file.name);
+          const downloading = job && job.state === 'running';
+          const action = file.downloaded
+            ? `<button type="button" class="btn" data-action="hub-load" data-id="${escapeHtml(file.id)}">Load</button>`
+            : downloading
+              ? `<button type="button" class="chip-btn" data-action="hub-cancel" data-id="${escapeHtml(job.id)}">Cancel</button>`
+              : `<button type="button" class="btn primary" data-action="hub-download" data-repo="${escapeHtml(repo.id)}" data-file="${escapeHtml(file.name)}" ${repo.gated ? 'disabled' : ''}>Download</button>`;
+          return `<div class="hub-file">
+            <span class="hub-file-quant">${escapeHtml(file.quant)}${file.recommended ? ' <em>recommended</em>' : ''}</span>
+            <span class="hub-file-size">${fmt.bytes(file.size)}</span>
+            ${fitBadge(file.fit)}
+            <span class="hub-file-action">${action}</span>
+          </div>`;
+        })
+        .join('')
+    : '<div class="empty">This repo has no GGUF files. Try its -GGUF sibling, or paste another repo.</div>';
+  return `<div class="hub-repo">
+    <div class="hub-repo-head">
+      <h3>${escapeHtml(repo.id)}</h3>
+                  <span class="hub-repo-meta">${count(repo.downloads)} downloads</span>
+    </div>
+    ${repo.gated ? '<p class="hub-warn">This repo is gated. Accept its licence on huggingface.co, then download it there or with a token.</p>' : ''}
+    <p class="hint">Ordered by size. “Runs well” leaves about 1.5 GB of memory free after the weights; “Tight fit” leaves less.</p>
+    <div class="hub-files">${rows}</div>
+  </div>`;
+}
+
+function jobsHtml() {
+  if (!hub.jobs.length) return '';
+  return hub.jobs
+    .map((job) => {
+      const pct = job.total ? Math.min(100, Math.round((job.received / job.total) * 100)) : 0;
+      const running = job.state === 'running';
+      return `<div class="hub-job ${job.state}">
+        <span class="hub-job-name">${escapeHtml(job.repo)} · ${escapeHtml(job.file)}</span>
+        <span class="hub-job-state">${running ? `${pct}% · ${fmt.bytes(job.received)} of ${fmt.bytes(job.total)}` : escapeHtml(job.error || job.state)}</span>
+        ${running ? `<button type="button" class="chip-btn" data-action="hub-cancel" data-id="${escapeHtml(job.id)}">Cancel</button>` : ''}
+        <span class="hub-job-bar"><i style="width:${pct}%"></i></span>
+      </div>`;
+    })
+    .join('');
+}
+
+function installedHtml() {
+  const cards = hub.models.length
+    ? hub.models
+        .map(
+          (model) => `<div class="hub-model ${model.loaded ? 'is-loaded' : ''}">
+          <div class="hub-model-main">
+            <span class="hub-model-name">${escapeHtml(model.name)}</span>
+            <span class="hub-model-meta">${escapeHtml(model.repo)} · ${escapeHtml(model.quant)} · ${fmt.bytes(model.size)}</span>
+          </div>
+          ${fitBadge(model.fit)}
+          <div class="hub-model-actions">
+            ${
+              model.loaded
+                ? '<button type="button" class="btn" data-action="hub-unload">Unload</button>'
+                : `<button type="button" class="btn primary" data-action="hub-load" data-id="${escapeHtml(model.id)}" ${hub.loading ? 'disabled' : ''}>${hub.loading === model.id ? 'Loading…' : 'Load'}</button>`
+            }
+            <button type="button" class="btn ghost" data-action="hub-delete" data-id="${escapeHtml(model.id)}" ${model.loaded ? 'disabled' : ''}>Delete</button>
+          </div>
+        </div>`,
+        )
+        .join('')
+    : '<div class="empty">Nothing downloaded yet. Pick a model on Discover and download a quant that runs well.</div>';
+  return `<section class="hub-column hub-installed-col">
+      <h3>Installed on this Mac <span class="hub-count">${hub.models.length}</span></h3>
+      <div class="hub-models">${cards}</div>
+    </section>
+    <section class="hub-column hub-chat-col">${chatHtml()}</section>`;
+}
+
+function chatHtml() {
+  if (!hub.loaded) {
+    return '<div class="hub-placeholder"><h3>Chat</h3><p class="hint">Load a model and it runs on this Mac — no API key, no cloud.</p></div>';
+  }
+  const messages = hub.messages
+    .map((message) => `<div class="hub-msg ${message.role} ${message.error ? 'error' : ''}">${escapeHtml(message.content)}</div>`)
+    .join('');
+  return `<div class="hub-chat">
+    <div class="hub-chat-head"><h3>${escapeHtml(shortName(hub.loaded.id))}</h3><span>127.0.0.1 · local</span></div>
+    <div class="hub-messages" id="hub-messages">
+      ${messages || '<p class="hint">Ask it anything. Everything stays on this machine.</p>'}
+      ${hub.chatBusy ? '<div class="hub-msg assistant typing">thinking…</div>' : ''}
+    </div>
+    <form class="hub-chat-form" data-role="hub-chat">
+      <textarea id="hub-chat-input" rows="2" placeholder="Message ${escapeHtml(shortName(hub.loaded.id))}…">${escapeHtml(hub.draft)}</textarea>
+      <button class="btn primary" type="submit" ${hub.chatBusy ? 'disabled' : ''}>${hub.chatBusy ? '…' : 'Send'}</button>
+    </form>
+  </div>`;
+}
+
+function engineHtml() {
+  const engine = (hub.system && hub.system.engine) || {};
+  if (engine.installed) {
+    return `<span class="engine-chip" title="Pinned llama.cpp release ${escapeHtml(engine.build || '')} for Apple Silicon, downloaded from github.com/ggml-org/llama.cpp">llama.cpp ${escapeHtml(engine.build || '')}</span>`;
+  }
+  return `<button type="button" class="btn" data-action="hub-install" ${hub.installing ? 'disabled' : ''}>${hub.installing ? 'Installing runner…' : 'Install runner'}</button>`;
+}
+
+function renderResultsInto() {
+  const container = $('#hub-results');
+  if (container) container.innerHTML = resultsHtml();
+  const countLine = $('#hub-shown');
+  if (countLine) countLine.textContent = hub.pending ? `checking ${hub.pending}…` : `${runnableResults().length} runnable`;
+}
+
+function renderModels() {
+  if (!hub.open) return;
+  const system = (hub.system && hub.system.system) || {};
+  const systemLine = system.ram_bytes
+    ? `${fmt.gb(system.ram_bytes)} RAM · ${fmt.gb(system.free_disk_bytes)} free · ${system.cores} cores`
+    : 'reading this Mac…';
+  const body =
+    hub.tab === 'discover'
+      ? `<section class="hub-column hub-results-col">
+          <form class="hub-search" data-role="hub-search">
+            <input id="hub-query" type="search" placeholder="Search Hugging Face — qwen, llama 3.2, gemma…" value="${escapeHtml(hub.query)}" autocomplete="off">
+            <button class="btn" type="submit">Search</button>
+          </form>
+          <div class="hub-shown" id="hub-shown">${hub.pending ? `checking ${hub.pending}…` : hub.results.length ? `${runnableResults().length} runnable` : ''}</div>
+          <div class="hub-results" id="hub-results">${resultsHtml()}</div>
+        </section>
+        <section class="hub-column hub-detail-col">${detailHtml()}</section>`
+      : installedHtml();
+  $('#library').innerHTML = `<div class="library-sheet" role="dialog" aria-modal="true" aria-label="Models">
+    <header class="library-head">
+      <div class="library-title">
+        <h2>Models</h2>
+        <span class="library-system">${escapeHtml(systemLine)}</span>
+      </div>
+      <div class="library-head-actions">${engineHtml()}<button type="button" class="icon-btn" data-action="close-models" aria-label="Close models">✕</button></div>
+    </header>
+    <div class="library-tabs">
+      <button type="button" data-action="hub-tab" data-tab="discover" aria-pressed="${hub.tab === 'discover'}">Discover</button>
+      <button type="button" data-action="hub-tab" data-tab="installed" aria-pressed="${hub.tab === 'installed'}">Installed <span>${hub.models.length}</span></button>
+    </div>
+    <div class="library-jobs" id="hub-jobs">${jobsHtml()}</div>
+    <div class="library-error-slot">${hub.error ? `<div class="library-error">${escapeHtml(hub.error)}</div>` : ''}</div>
+    <div class="library-body ${hub.tab}">${body}</div>
+  </div>`;
+  const messages = $('#hub-messages');
+  if (messages) messages.scrollTop = messages.scrollHeight;
+}
+
+async function pollHub() {
+  if (!hub.open) return;
+  try {
+    const payload = await api('/api/hub/jobs');
+    const before = hub.jobs.map((job) => `${job.id}:${job.state}`).join('|');
+    hub.jobs = payload.jobs || [];
+    const after = hub.jobs.map((job) => `${job.id}:${job.state}`).join('|');
+    const strip = $('#hub-jobs');
+    if (strip) strip.innerHTML = jobsHtml();
+    if (before !== after) {
+      await refreshHub();
+      renderModels();
+    }
+  } catch (error) {
+    // transient; the next poll retries
+  }
+}
+
+async function hubDownload(repo, file) {
+  try {
+    await api('/api/hub/download', {
+      method: 'POST',
+      body: JSON.stringify({ repo, file }),
+    });
+    await pollHub();
+    renderModels();
+  } catch (error) {
+    hub.error = error.message;
+    renderModels();
+  }
+}
+
+async function hubCancel(id) {
+  try {
+    await api('/api/hub/cancel', { method: 'POST', body: JSON.stringify({ id }) });
+  } catch (error) {
+    flash(error.message, 'fail');
+  }
+}
+
+async function hubInstall() {
+  hub.installing = true;
+  hub.error = '';
+  renderModels();
+  try {
+    await api('/api/hub/engine/install', { method: 'POST', body: '{}' });
+    await refreshHub();
+    flash('Runner installed — llama.cpp for Apple Silicon', 'pass');
+  } catch (error) {
+    hub.error = error.message;
+  } finally {
+    hub.installing = false;
+    renderModels();
+  }
+}
+
+async function hubLoad(id) {
+  if (hub.loading) return;
+  hub.loading = id;
+  hub.error = '';
+  renderModels();
+  try {
+    const payload = await api('/api/hub/load', { method: 'POST', body: JSON.stringify({ id }) });
+    hub.loaded = payload.loaded || null;
+    hub.models = payload.models || hub.models;
+    hub.tab = 'installed';
+    flash(`Loaded ${shortName(id)} — running locally`, 'pass');
+  } catch (error) {
+    hub.error = error.message;
+    flash(error.message, 'fail');
+  } finally {
+    hub.loading = null;
+    renderModels();
+  }
+}
+
+async function hubUnload() {
+  try {
+    const payload = await api('/api/hub/unload', { method: 'POST', body: '{}' });
+    hub.loaded = null;
+    hub.models = payload.models || hub.models;
+    renderModels();
+  } catch (error) {
+    flash(error.message, 'fail');
+  }
+}
+
+async function hubDelete(id) {
+  const model = hub.models.find((entry) => entry.id === id);
+  if (!model) return;
+  if (!window.confirm(`Delete ${model.name} (${fmt.bytes(model.size)}) from this Mac?`)) return;
+  try {
+    const payload = await api('/api/hub/remove', { method: 'POST', body: JSON.stringify({ id }) });
+    hub.models = payload.library || [];
+    renderModels();
+  } catch (error) {
+    flash(error.message, 'fail');
+  }
+}
+
+async function hubSendChat() {
+  const input = $('#hub-chat-input');
+  const text = input ? input.value.trim() : '';
+  if (!text || hub.chatBusy || !hub.loaded) return;
+  hub.messages.push({ role: 'user', content: text });
+  hub.draft = '';
+  hub.chatBusy = true;
+  renderModels();
+  const messages = hub.messages.slice(-12).map((message) => ({ role: message.role, content: message.content }));
+  try {
+    const payload = await api('/api/hub/chat', {
+      method: 'POST',
+      body: JSON.stringify({ messages, max_tokens: 512 }),
+    });
+    hub.messages.push({ role: 'assistant', content: payload.reply || '(empty reply)' });
+  } catch (error) {
+    hub.messages.push({ role: 'assistant', content: error.message, error: true });
+  } finally {
+    hub.chatBusy = false;
+    renderModels();
+  }
 }
 
 let wired = false;
@@ -1281,12 +1746,39 @@ function wire() {
       refresh();
     } else if (action === 'fill') {
       fillValues(trigger.dataset.fill);
+    } else if (action === 'open-models') {
+      openModels();
+    } else if (action === 'close-models') {
+      closeModels();
+    } else if (action === 'hub-tab') {
+      hub.tab = trigger.dataset.tab;
+      renderModels();
+    } else if (action === 'hub-open') {
+      openRepo(trigger.dataset.repo);
+    } else if (action === 'hub-download') {
+      hubDownload(trigger.dataset.repo, trigger.dataset.file);
+    } else if (action === 'hub-cancel') {
+      hubCancel(trigger.dataset.id);
+    } else if (action === 'hub-install') {
+      hubInstall();
+    } else if (action === 'hub-load') {
+      hubLoad(trigger.dataset.id);
+    } else if (action === 'hub-unload') {
+      hubUnload();
+    } else if (action === 'hub-delete') {
+      hubDelete(trigger.dataset.id);
     }
   });
   document.addEventListener('submit', (event) => {
     const form = event.target;
     if (!form || !form.dataset || !form.dataset.role) return;
     event.preventDefault();
+    if (form.dataset.role === 'hub-search') {
+      const input = $('#hub-query');
+      searchHub(input ? input.value : '');
+    } else if (form.dataset.role === 'hub-chat') {
+      hubSendChat();
+    }
   });
   document.addEventListener('input', onFieldInput);
   document.addEventListener('change', onFieldChange);

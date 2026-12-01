@@ -11,11 +11,13 @@ use wsp_core::PatchOp;
 use wsp_runtime::Engine;
 
 use crate::assets;
+use crate::hub::Hub;
 
 /// One engine behind a loopback-only HTTP surface. No auth because nothing
 /// leaves the machine; bind 127.0.0.1 only.
 pub struct WorkbenchServer {
     engine: Arc<Mutex<Engine>>,
+    hub: Arc<Hub>,
     demo_latency_ms: u64,
 }
 
@@ -34,6 +36,7 @@ impl WorkbenchServer {
     pub fn new(engine: Engine) -> Self {
         WorkbenchServer {
             engine: Arc::new(Mutex::new(engine)),
+            hub: Arc::new(Hub::new()),
             demo_latency_ms: 0,
         }
     }
@@ -58,8 +61,17 @@ impl WorkbenchServer {
             .name("hood-workbench".to_string())
             .spawn(move || {
                 for request in server.incoming_requests() {
-                    if let Err(error) = app.handle(request) {
-                        eprintln!("hood workbench: {error}");
+                    let app = Arc::clone(&app);
+                    // Network calls (hub search, chat) must not block the UI.
+                    let spawned = thread::Builder::new()
+                        .name("hood-request".to_string())
+                        .spawn(move || {
+                            if let Err(error) = app.handle(request) {
+                                eprintln!("hood workbench: {error}");
+                            }
+                        });
+                    if let Err(error) = spawned {
+                        eprintln!("hood workbench: cannot serve request: {error}");
                     }
                 }
             })
@@ -149,6 +161,100 @@ impl WorkbenchServer {
                     Err(error) => respond_error(request, 500, &error.to_string()),
                 }
             }
+            (Method::Get, "/api/hub/system") => respond_json(request, 200, &self.hub.system()),
+            (Method::Get, "/api/hub/search") => {
+                let query_text = parse_query(&query).get("q").cloned().unwrap_or_default();
+                match self.hub.search(&query_text) {
+                    Ok(payload) => respond_json(request, 200, &payload),
+                    Err(error) => respond_error(request, 502, &error),
+                }
+            }
+            (Method::Get, "/api/hub/files") => {
+                let repo = parse_query(&query).get("repo").cloned().unwrap_or_default();
+                match self.hub.files(&repo) {
+                    Ok(payload) => respond_json(request, 200, &payload),
+                    Err(error) => respond_error(request, 502, &error),
+                }
+            }
+            (Method::Post, "/api/hub/download") => {
+                let value = match json_body(&body) {
+                    Ok(value) => value,
+                    Err(error) => return respond_error(request, 400, &error),
+                };
+                match self.hub.download(
+                    value["repo"].as_str().unwrap_or_default(),
+                    value["file"].as_str().unwrap_or_default(),
+                ) {
+                    Ok(payload) => respond_json(request, 200, &payload),
+                    Err(error) => respond_error(request, 400, &error),
+                }
+            }
+            (Method::Get, "/api/hub/jobs") => respond_json(request, 200, &self.hub.jobs()),
+            (Method::Post, "/api/hub/cancel") => {
+                let value = match json_body(&body) {
+                    Ok(value) => value,
+                    Err(error) => return respond_error(request, 400, &error),
+                };
+                let payload = self.hub.cancel(value["id"].as_str().unwrap_or_default());
+                respond_json(request, 200, &payload)
+            }
+            (Method::Get, "/api/hub/library") => respond_json(
+                request,
+                200,
+                &json!({"ok": true, "models": self.hub.library()}),
+            ),
+            (Method::Post, "/api/hub/remove") => {
+                let value = match json_body(&body) {
+                    Ok(value) => value,
+                    Err(error) => return respond_error(request, 400, &error),
+                };
+                match self.hub.remove(value["id"].as_str().unwrap_or_default()) {
+                    Ok(payload) => respond_json(request, 200, &payload),
+                    Err(error) => respond_error(request, 400, &error),
+                }
+            }
+            (Method::Post, "/api/hub/load") => {
+                let value = match json_body(&body) {
+                    Ok(value) => value,
+                    Err(error) => return respond_error(request, 400, &error),
+                };
+                match self.hub.load(value["id"].as_str().unwrap_or_default()) {
+                    Ok(payload) => respond_json(
+                        request,
+                        200,
+                        &json!({
+                            "ok": true,
+                            "loaded": payload["loaded"],
+                            "models": self.hub.library(),
+                        }),
+                    ),
+                    Err(error) => respond_error(request, 422, &error),
+                }
+            }
+            (Method::Post, "/api/hub/unload") => {
+                self.hub.unload();
+                respond_json(
+                    request,
+                    200,
+                    &json!({"ok": true, "loaded": null, "models": self.hub.library()}),
+                )
+            }
+            (Method::Post, "/api/hub/chat") => {
+                let value = match json_body(&body) {
+                    Ok(value) => value,
+                    Err(error) => return respond_error(request, 400, &error),
+                };
+                let messages = value["messages"].clone();
+                let max_tokens = value["max_tokens"].as_u64().unwrap_or(512) as u32;
+                match self.hub.chat(&messages, max_tokens) {
+                    Ok(payload) => respond_json(request, 200, &payload),
+                    Err(error) => respond_error(request, 422, &error),
+                }
+            }
+            (Method::Post, "/api/hub/engine/install") => match self.hub.install_engine() {
+                Ok(payload) => respond_json(request, 200, &payload),
+                Err(error) => respond_error(request, 502, &error),
+            },
             _ => respond_error(request, 404, "no such route"),
         }
     }

@@ -195,6 +195,90 @@ every control at that width.
 
 Screenshots: `r10-narrow-475.png`, `r10-narrow-edit-475.png`.
 
+## R9 — local model library (GGUF)
+
+Goal: browse Hugging Face the way LM Studio does, show only what this 8 GB M1
+can run, download, load and chat — without turning the weight lab into a chat
+app.
+
+What was added
+- `wsp-ui/src/hub.rs`: Hugging Face search + repo file list (sizes, quant labels,
+  recommended quant), RAM fit, download jobs with progress/cancel, library scan,
+  delete, pinned llama.cpp runner install, `llama-server` lifecycle, chat proxy.
+- Routes: `/api/hub/{system,search,files,download,jobs,cancel,library,remove,load,unload,chat/stream}`
+  and `POST /api/hub/engine/install`. Requests are now served on short-lived
+  threads so a Hugging Face call cannot block the instrument.
+- UI: **Models** button opens a full-screen library with Discover (search, repo
+  file list, only runnable repos shown) and Installed (load/unload/delete,
+  chat). Responsive like the rest: stacked columns below 1100 px.
+- Data lives in `~/Library/Application Support/HOOD/` (engine + models), outside
+  the repo. The core engine still makes no network calls.
+
+Fit rule: `0.70·RAM − size ≥ 1.5 GB` → Runs well; `≥ 0.4 GB` → Tight fit; else
+Too large. Only root-level, weights-only GGUF files count (mmproj, MTP, LoRA,
+adapters, tokenizer blobs, patch folders and shard pieces are ignored), so a 27B
+repo's projector cannot masquerade as a runnable model.
+
+Verified end to end on this Mac (8 GB M1)
+- Runner install from scratch: removed the engine folder, `POST /engine/install`
+  fetched the 17 MB `llama-b12900` archive, `llama-server --version` reports
+  build 12900.
+- Search/list: `Qwen/Qwen2.5-0.5B-Instruct-GGUF` lists 9 quants, 415 MB–1.27 GB,
+  Q4_K_M marked recommended and already downloaded.
+- Download: Q2_K 415 MB streamed to `.part` with live percent, cancel removed the
+  partial file, a second run completed, renamed the file, wrote the sidecar and
+  appeared in the library.
+- Load + chat: Q4_K_M loaded via `llama-server` on loopback, replied
+  “Hello, I'm Qwen, a sentient AI created by Alibaba Cloud…” to an introduction
+  prompt; ~8.5 tok/s including a cold Metal shader compile.
+- Delete removed the Q2_K file, sidecar and library row; Unload kills the child.
+- Narrow overlay at 475 px: single column, `docW == vw`, no overflowing children.
+- `cargo test --workspace`: 42/42 (no core/engine changes).
+
+Screenshots: `r11-models-1280.png` (discover + quants), `r11-final-chat.png`
+(installed + local chat), `r11-narrow-475.png`.
+
+## R11 — hub pass: one obvious path
+
+After living with the hub, the parts that existed for hypothetical cases were
+doing more harm than the code they saved. `hub.rs` dropped from 928 to 789 lines
+and the overlay lost its fit toggle, per-card spinner state and duplicate error
+card.
+
+- Removed the non-streaming `/api/hub/chat` route and `Hub::chat`; streaming is
+  the only chat path. `max_tokens` is now a constant (512) instead of a parameter
+  threaded through two layers.
+- Removed the download `size` parameter: progress comes from `Content-Length`,
+  which Hugging Face always sends. `run_download` takes four arguments instead of
+  seven and derives its paths from the job.
+- Finished downloads delete their job row, so the strip only shows live work and
+  errors; cancelled partials disappear instead of lingering as “cancelled”.
+- Removed response fields nobody read (`likes`, `tags`, `updated`, `arch`,
+  `platform`, `models_dir`, `model_count`, engine `path`, `modified`) and the
+  helper `trim_tags`. Files now carry their library `id`, so the client no longer
+  rebuilds the path by hand.
+- Removed the “Only models that fit this Mac” toggle: fitting is the point, so
+  Discover always hides repos with no runnable quant. Cards appear as their size
+  checks complete instead of showing a “checking…” badge per card.
+- Reduced the auxiliary-file blacklist from 13 name fragments to the 7 that
+  actually catch the cases seen (shards, projectors, MTP, LoRA, adapters, patch
+  files, embedding models); the size floor covers stray small blobs.
+- `unknown` fit disappeared (files are always ≥50 MB and local sizes are real).
+  Recommendation is now: `Q4_K_M` if present, else the smallest fitting quant,
+  else the smallest file.
+- The runner is looked up at its exact installed path; the recursive fallback and
+  its `.bak`/`.old` skip are gone.
+
+Re-verified after the pass: search returns 24 repos, Discover shows the 4 that
+run here, `Qwen/Qwen2.5-0.5B-Instruct-GGUF` lists 9 quants with Q4_K_M marked
+recommended and downloaded; a 415 MB download streamed to 2%, cancelling removed
+both the job row and the `.part`, and a second full run completed in ~80 s with
+its sidecar and library row (then deleted again); loading Q4_K_M and asking “Say
+hello in five words” streamed back “Hello, how may I assist you?”. The overlay still fits at
+475 px (`docW == vw`, no overflowing children). `cargo test --workspace`: 42/42.
+
+Screenshots: `r13-hub-simplified.png` (Discover, no toggle), `r13-installed.png`.
+
 ## Known gaps (not hidden)
 
 1. **GPU backend is correct but slow.** `GpuBackend` creates, writes, dispatches
@@ -211,3 +295,8 @@ Screenshots: `r10-narrow-475.png`, `r10-narrow-edit-475.png`.
 5. Values beyond the 2048-value prefetch show `—` as the old value in the staged
    diff; the demo tensors are all smaller than the prefetch.
 6. `?state=fail` is a shipped review fixture, not a fault-injection system.
+7. Model hub: GGUF only (no safetensors/MLX/GPTQ/AWQ), single-file only (sharded
+   quants are hidden), no HF token so gated repos cannot be downloaded, text-only
+   (mmproj/vision is not fetched), and the runner is a pinned macOS arm64
+   prebuilt fetched over HTTPS without a separate checksum. Chat streams, but
+   there is no stop button or token counter yet.
