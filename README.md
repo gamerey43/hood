@@ -250,6 +250,7 @@ browser, so a UI/API regression fails without a browser.
 - [UI design log](docs/ui-loop/log.md) — the decisions, states, and review rounds
   behind the workbench.
 - [Demo model manifest](models/kitchen.json) — tensors, probes, hooks, tolerance.
+- [Strategy and roadmap](docs/strategy/README.md) — ranked next steps, version history, and the weight-space bets.
 
 ## License
 
