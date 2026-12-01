@@ -96,6 +96,36 @@ A good first edit is `cell.value`, slice `0..4`, values
 `50, 50, 50, 50` is blocked by the L2 guard; `10, -10, 10, -10` is rejected by
 the probe gate.
 
+## Why this is different
+
+HOOD's primitives are not new. Model editing, activation steering, local GGUF
+runners, model merging, and evaluation harnesses are mature, and HOOD borrows
+from the same toolbox. The difference is the arrangement: a small, inspectable
+model whose weights are edited as a transaction, with the test gate attached to
+the commit instead of left as a separate notebook step.
+
+At the time of writing (December 2026), the closest tools fall into six groups:
+
+| Tool or category | What it already does well | Where HOOD is different |
+| --- | --- | --- |
+| **[NeuronDump](https://github.com/aymen94/NeuronDump)** | The nearest all-in-one neighbour: local GGUF inspection, live scale/zero/steer/patch edits, undo/redo, snapshots, baseline-vs-edited comparison, and baking edits into a new GGUF. | NeuronDump is a GGUF inspection and ablation tool built around an overlay and a forward pass; its safety verdicts are structural, and its durable output is a new model file. HOOD commits edits in its own weight store, gates each commit on a fixed probe suite, and keeps version and lineage history. |
+| **[EasyEdit](https://github.com/zjunlp/EasyEdit)** (ROME, MEMIT, MEND, …) | A research framework for knowledge editing and steering across large models, with reliability, locality and generalisation metrics. | EasyEdit is a Python research pipeline, not a local instrument; rollback is method-specific, and its evaluation is a research suite rather than a per-edit commit gate. HOOD deliberately works at a smaller, lower level: tensors, memory entries and hooks. |
+| **[TransformerLens](https://github.com/TransformerLensOrg/TransformerLens)** / **[nnsight](https://nnsight.net/)** | Mechanistic interpretability and temporary or persistent activation interventions. | These tools intervene on activations or replay hooks; they do not manage a durable weight store with transactional commit, lineage and probe-gated rollback. |
+| **[mergekit](https://github.com/arcee-ai/mergekit)** / **[PEFT](https://huggingface.co/docs/peft)** | Weight-space merging and parameter-efficient adapters for real models. | These are offline model transformations or training workflows; there is no interactive “stage one edit, inspect its effect, then commit or discard” loop. |
+| **[LM Studio](https://lmstudio.ai/) / [Ollama](https://ollama.com/) / [llama.cpp](https://github.com/ggml-org/llama.cpp)** | Local GGUF discovery, downloads, inference and chat. | They run models; they do not expose a weight-editing workflow. HOOD uses llama.cpp for chat but keeps editing in its own engine. |
+| **[Inspect](https://inspect.aisi.org.uk/) / [promptfoo](https://www.promptfoo.dev/) / [lm-evaluation-harness](https://github.com/EleutherAI/lm-evaluation-harness)** | Serious evaluation, regression testing and CI gates for model outputs. | They evaluate prompts and systems; they do not stage or commit weight changes. HOOD's probes are intentionally narrow edit gates, not a benchmark suite. |
+
+The honest boundary: **HOOD does not invent a better model-editing algorithm,
+and it is not a general-purpose editor for arbitrary GGUF or Hugging Face
+models.** It is a local workbench for one inspectable model, designed to make
+simple weight, memory and hook edits feel like a transaction instead of a
+notebook experiment. If you need knowledge editing on a 7B transformer, use
+EasyEdit or its underlying methods. If you need to inspect, ablate or slim a
+GGUF, NeuronDump is closer to that job. If you need production inference, use
+llama.cpp or a runner built on it. HOOD is for the moment before those tools:
+changing a small model deliberately, seeing what moved, and being able to put it
+back.
+
 ## Models and local chat
 
 The **Models** panel is a small, local model library:
