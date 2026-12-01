@@ -552,15 +552,37 @@ impl Hub {
             "temperature": 0.7,
             "stream": true,
         });
-        match ureq::post(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
-            .set("User-Agent", USER_AGENT)
-            .timeout(Duration::from_secs(240))
-            .send_json(body)
-        {
-            Ok(response) => Ok((response, cancel)),
-            Err(error) => {
+        // A short per-read timeout keeps prompt prefill interruptible: the relay
+        // wakes up regularly to check the stop flag instead of blocking until
+        // llama.cpp writes its first token.
+        let agent = ureq::AgentBuilder::new()
+            .timeout_read(Duration::from_millis(250))
+            .build();
+        let started = Instant::now();
+        loop {
+            if cancel.load(Ordering::Relaxed) {
                 self.finish_chat(&cancel);
-                Err(format!("inference failed: {error}"))
+                return Err("stopped".to_string());
+            }
+            match agent
+                .post(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
+                .set("User-Agent", USER_AGENT)
+                .send_json(body.clone())
+            {
+                Ok(response) => return Ok((response, cancel)),
+                // The previous slot can still be unwinding after a stop. Its
+                // headers may take longer than one 250 ms read to arrive; retry
+                // rather than surface a transport timeout to the next turn.
+                Err(ureq::Error::Transport(transport))
+                    if is_read_timeout(&transport)
+                        && started.elapsed() < Duration::from_secs(30) =>
+                {
+                    thread::sleep(Duration::from_millis(200));
+                }
+                Err(error) => {
+                    self.finish_chat(&cancel);
+                    return Err(format!("inference failed: {error}"));
+                }
             }
         }
     }
@@ -799,6 +821,22 @@ fn log_tail(path: &Path) -> String {
             tail.into_iter().rev().collect::<Vec<_>>().join(" | ")
         )
     }
+}
+
+fn is_read_timeout(transport: &ureq::Transport) -> bool {
+    let mut source = std::error::Error::source(transport);
+    while let Some(error) = source {
+        if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            if matches!(
+                io.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) {
+                return true;
+            }
+        }
+        source = error.source();
+    }
+    transport.to_string().contains("timed out reading response")
 }
 
 fn get_json(url: &str) -> Result<Value, String> {

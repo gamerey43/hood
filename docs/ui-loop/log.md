@@ -351,6 +351,32 @@ Stop button appeared with Send disabled, clicked through to a stopped message
 and re-enabled Send; the following “Say hello in three words.” produced
 “Hello, how are you?”. `cargo test --workspace`: 45/45.
 
+## R14 — stop during prompt prefill
+
+Stop used to wait for llama.cpp's first byte: the relay was blocked in one
+`read`, so the flag was only seen after prefill finished and the first token
+arrived. The read is now interruptible.
+
+- Upstream chat reads use a 250 ms per-read timeout. The relay treats
+  `WouldBlock`/`TimedOut` as “no token yet”, checks the stop flag, and keeps
+  reading; a real read error still surfaces. The old whole-request timeout became
+  a 240 s relay deadline so the short read timeout is not overridden.
+- A stopped header wait can outlast one read timeout while the previous slot
+  unwinds. Those transport timeouts are retried every 200 ms for up to 30 s,
+  so the next turn waits for the slot instead of failing with “timed out reading
+  response”. Other errors still fail immediately.
+- Browser behavior is unchanged: Stop aborts the fetch, the partial reply stays
+  with its note, Send returns, and the next turn is accepted.
+
+Verified on the 8 GB M1 with Qwen2.5-0.5B Q4_K_M and a 2,400-word prompt: Stop
+was called 1.0 s into prefill; its API call took 0.38 s and the stream ended
+0.33 s later with zero token events. The next short reply completed 4.0 s later
+with no error, once llama.cpp released the slot. `cargo test --workspace`: 45/45.
+
+Limits: llama.cpp b12900 finishes the prompt batch it has already started, so a
+stopped prefill can occupy the slot for a few more seconds; the relay no longer
+waits for its first token, and the following turn retries until the slot is free.
+
 ## Known gaps (not hidden)
 
 1. **GPU backend is correct but slow.** `GpuBackend` creates, writes, dispatches
@@ -370,6 +396,7 @@ and re-enabled Send; the following “Say hello in three words.” produced
 7. Model hub: GGUF only (no safetensors/MLX/GPTQ/AWQ), single-file only (sharded
    quants are hidden), no HF token so gated repos cannot be downloaded, text-only
    (mmproj/vision is not fetched), and the runner is a pinned macOS arm64
-   prebuilt fetched over HTTPS without a separate checksum. Chat has a Stop
-   button, but it takes effect at the next chunk (prompt prefill is not interrupted
-   mid-chunk), and there is still no token counter.
+   prebuilt fetched over HTTPS without a separate checksum. Chat's Stop now
+   interrupts the stream during prefill, but the pinned runner finishes the prompt
+   batch it has already started before freeing its slot, so the next turn can wait
+   briefly; there is still no token counter.

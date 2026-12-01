@@ -1,9 +1,9 @@
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::json;
@@ -284,11 +284,21 @@ impl WorkbenchServer {
             .spawn(move || {
                 let mut reader = upstream.into_reader();
                 let mut buffer = [0u8; 2048];
+                let started = Instant::now();
                 loop {
                     // Stop is set by /api/hub/chat/stop or by dropping the
                     // browser connection. Dropping the upstream reader closes
-                    // llama.cpp's socket, which ends its generation.
+                    // llama.cpp's socket.
                     if relay_cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if started.elapsed() > Duration::from_secs(240) {
+                        if !relay_cancel.load(Ordering::Relaxed) {
+                            let _ = sender.send(
+                                b"data: {\"error\":\"the local reply took too long\"}\n\n"[..]
+                                    .to_vec(),
+                            );
+                        }
                         break;
                     }
                     match reader.read(&mut buffer) {
@@ -300,6 +310,16 @@ impl WorkbenchServer {
                             if sender.send(buffer[..count].to_vec()).is_err() {
                                 break;
                             }
+                        }
+                        // The 250 ms read timeout is also the stop checkpoint.
+                        // No token yet is not an error.
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                ErrorKind::WouldBlock | ErrorKind::TimedOut
+                            ) =>
+                        {
+                            continue;
                         }
                         Err(_) => {
                             if !relay_cancel.load(Ordering::Relaxed) {

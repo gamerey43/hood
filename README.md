@@ -80,14 +80,19 @@ stays offline.
   `llama-server` on a free loopback port with `-c 4096 -ngl 99 --no-webui`;
   Unload kills it. Chat sends the last 12 messages to that server and streams the
   reply token by token (chunked `text/event-stream`, max 512 new tokens). **Stop**
-  cancels an in-flight reply: the partial answer stays with a “stopped” note and
-  Send comes back, ready for the next turn.
+  cancels an in-flight reply, including while the prompt is still being
+  processed: the partial answer stays with a “stopped” note and Send comes back,
+  ready for the next turn.
 
 Honest scope: only single-file **GGUF** is runnable — safetensors, MLX, GPTQ and
 AWQ repos are not. Sharded `-00001-of-0000N` GGUFs are filtered out (one file per
 model), gated repos need a token HOOD does not collect, `mmproj`/vision
 projectors are not downloaded, one model is loaded at a time, and the runner URL
 is Apple Silicon only. Integrity is HTTPS only, with no separate checksum.
+
+The pinned llama.cpp build cannot abort a prompt batch it has already started;
+HOOD stops the stream immediately and retries the next turn while that slot
+finishes unwinding, so a stopped prefill can delay the following reply briefly.
 
 ## Headless model session
 
