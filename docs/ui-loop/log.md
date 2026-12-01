@@ -339,7 +339,8 @@ still had to finish before the next turn. Chat now has a real Stop.
   browser `fetch` via `AbortController` and calls the stop route; the partial
   assistant text stays in the transcript with a small “stopped” note, then Send
   returns once the stream settles. The next turn includes that partial reply.
-- Two unit tests cover the idle no-op and the flag/cleanup handshake.
+- Three unit tests cover the idle no-op, the flag/cleanup handshake, and a
+  newer reply surviving the previous relay's finish.
 
 Verified on the 8 GB M1 with Qwen2.5-0.5B Q4_K_M: a numbered-list reply was
 stopped after 1.5 s — the stream ended 0.15 s later with 15 token events, no
@@ -348,7 +349,7 @@ error event, and the partial text (`1…7`) intact; `/api/hub/chat/stop` returne
 completed in 0.58 s, so the old generation had really stopped. In Chromium the
 Stop button appeared with Send disabled, clicked through to a stopped message
 and re-enabled Send; the following “Say hello in three words.” produced
-“Hello, how are you?”. `cargo test --workspace`: 44/44.
+“Hello, how are you?”. `cargo test --workspace`: 45/45.
 
 ## Known gaps (not hidden)
 

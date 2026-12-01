@@ -294,9 +294,10 @@ impl WorkbenchServer {
                     match reader.read(&mut buffer) {
                         Ok(0) => break,
                         Ok(count) => {
-                            if relay_cancel.load(Ordering::Relaxed)
-                                || sender.send(buffer[..count].to_vec()).is_err()
-                            {
+                            if relay_cancel.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            if sender.send(buffer[..count].to_vec()).is_err() {
                                 break;
                             }
                         }

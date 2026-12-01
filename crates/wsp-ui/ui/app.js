@@ -1282,7 +1282,6 @@ const hub = {
   messages: [],
   draft: '',
   chatBusy: false,
-  chatStopping: false,
   chatController: null,
   loading: null,
   installing: false,
@@ -1524,6 +1523,7 @@ function chatHtml() {
   if (!hub.loaded) {
     return '<div class="hub-placeholder"><h3>Chat</h3><p class="hint">Load a model and it runs on this Mac — no API key, no cloud.</p></div>';
   }
+  const stopping = hub.chatController && hub.chatController.signal.aborted;
   const messages = hub.messages
     .map((message, index) => {
       const streaming = hub.chatBusy && index === hub.messages.length - 1 && message.role === 'assistant';
@@ -1538,7 +1538,7 @@ function chatHtml() {
     <form class="hub-chat-form" data-role="hub-chat">
       <textarea id="hub-chat-input" rows="2" placeholder="Message ${escapeHtml(shortName(hub.loaded.id))}…">${escapeHtml(hub.draft)}</textarea>
       <div class="hub-chat-actions">
-        ${hub.chatBusy ? `<button class="btn" type="button" data-action="hub-stop" ${hub.chatStopping ? 'disabled' : ''}>${hub.chatStopping ? 'Stopping…' : 'Stop'}</button>` : ''}
+        ${hub.chatBusy ? `<button class="btn" type="button" data-action="hub-stop" ${stopping ? 'disabled' : ''}>${stopping ? 'Stopping…' : 'Stop'}</button>` : ''}
         <button class="btn primary" type="submit" ${hub.chatBusy ? 'disabled' : ''}>Send</button>
       </div>
     </form>
@@ -1715,12 +1715,12 @@ function streamScroll() {
 }
 
 function hubStopChat() {
-  if (!hub.chatBusy || hub.chatStopping) return;
-  hub.chatStopping = true;
+  const controller = hub.chatController;
+  if (!hub.chatBusy || !controller || controller.signal.aborted) return;
   // Tell the server to close llama.cpp's connection, then unblock the browser
   // reader. The stream's catch/finally keeps the partial reply and frees Send.
   api('/api/hub/chat/stop', { method: 'POST', body: '{}' }).catch(() => {});
-  if (hub.chatController) hub.chatController.abort();
+  controller.abort();
   renderModels();
 }
 
@@ -1739,7 +1739,6 @@ async function hubSendChat() {
   const controller = new AbortController();
   hub.draft = '';
   hub.chatController = controller;
-  hub.chatStopping = false;
   hub.chatBusy = true;
   renderModels();
   let content = '';
@@ -1799,9 +1798,8 @@ async function hubSendChat() {
       hub.messages[index].error = true;
     }
   } finally {
-    if (hub.chatController === controller) hub.chatController = null;
+    hub.chatController = null;
     hub.chatBusy = false;
-    hub.chatStopping = false;
     renderModels();
   }
 }

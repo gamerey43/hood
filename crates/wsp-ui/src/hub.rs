@@ -569,7 +569,7 @@ impl Hub {
         let cancel = Arc::new(AtomicBool::new(false));
         let mut slot = self.chat_cancel_lock();
         if let Some(previous) = slot.as_ref() {
-            previous.store(true, Ordering::SeqCst);
+            previous.store(true, Ordering::Relaxed);
         }
         *slot = Some(Arc::clone(&cancel));
         cancel
@@ -578,22 +578,19 @@ impl Hub {
     /// Asks the active reply to stop. The relay drops llama.cpp's response (and
     /// with it the HTTP connection) on its next chunk, which ends generation.
     pub fn stop_chat(&self) -> bool {
-        match self.chat_cancel_lock().as_ref() {
-            Some(cancel) => {
-                cancel.store(true, Ordering::SeqCst);
-                true
-            }
-            None => false,
-        }
+        let slot = self.chat_cancel_lock();
+        let Some(cancel) = slot.as_ref() else {
+            return false;
+        };
+        cancel.store(true, Ordering::Relaxed);
+        true
     }
 
     /// Releases the chat slot, but only if a newer reply has not taken it.
     pub fn finish_chat(&self, cancel: &Arc<AtomicBool>) {
         let mut slot = self.chat_cancel_lock();
-        if let Some(current) = slot.as_ref() {
-            if Arc::ptr_eq(current, cancel) {
-                *slot = None;
-            }
+        if slot.as_ref().is_some_and(|current| Arc::ptr_eq(current, cancel)) {
+            *slot = None;
         }
     }
 
@@ -862,8 +859,21 @@ mod tests {
         let hub = Hub::new();
         let cancel = hub.begin_chat();
         assert!(hub.stop_chat());
-        assert!(cancel.load(Ordering::SeqCst));
+        assert!(cancel.load(Ordering::Relaxed));
         hub.finish_chat(&cancel);
+        assert!(!hub.stop_chat());
+    }
+
+    #[test]
+    fn a_newer_chat_survives_the_previous_relays_finish() {
+        let hub = Hub::new();
+        let first = hub.begin_chat();
+        let second = hub.begin_chat();
+        assert!(first.load(Ordering::Relaxed), "starting a reply stops the old one");
+        hub.finish_chat(&first);
+        assert!(hub.stop_chat(), "the newer chat still owns the slot");
+        assert!(second.load(Ordering::Relaxed));
+        hub.finish_chat(&second);
         assert!(!hub.stop_chat());
     }
 }
