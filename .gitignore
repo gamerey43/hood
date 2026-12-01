@@ -1,0 +1,6 @@
+.DS_Store
+target/
+checkpoints/
+*.log
+models/*.gguf
+models/**/*.gguf

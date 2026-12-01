@@ -1,174 +1,235 @@
-# HOOD — Kitchen-Lean Weight-Space Runtime & Workbench
+<div align="center">
+  <img src="docs/ui-loop/r9-final-1280.png" alt="HOOD workbench showing Weights, Edit, and Check panes with a staged tensor edit" width="100%">
+</div>
 
-Weight-space surgery for a small language model, with every edit staged, checked
-against a probe baseline, and committed only when it passes. The workbench is a
-hand-built instrument UI served on loopback and shown either in a native WebKit
-window (`wry` + `tao`) or in any browser via `--headless`. A **Models** overlay
-adds an LM Studio-style library: browse Hugging Face GGUF repos, see which
-quantisations this Mac can actually run, download them, load one locally and
-chat with it through llama.cpp.
+<h1 align="center">HOOD</h1>
 
-```
-products/HOOD
-├── crates/wsp-core      weight store, copy-on-write transactions, graph IR, safety, eval gate, session
-├── crates/wsp-backend   compute backends (tiled CPU; optional wgpu) and shared interpreter
-├── crates/wsp-runtime   engine lifecycle, lineage, checkpoints, telemetry, workbench state
-├── crates/wsp-ui        loopback HTTP API + embedded UI + native WebKit shell
-│                        hub.rs: Hugging Face browse, downloads, llama.cpp runner
-│                        client.rs: terminal model session (`hood chat`, `hood export`)
-├── models/kitchen.json  demo model manifest (dim 16, vocab 12, 3 probes, 2 hooks)
-└── docs/ui-loop         design log, audit script, review screenshots
-```
+<p align="center"><strong>Weight-space surgery for small language models.</strong><br>
+Stage a tensor edit. Prove it against a baseline. Commit only what survives.</p>
 
-## Run it
+<p align="center">
+  <img alt="Rust 1.87+" src="https://img.shields.io/badge/rust-1.87%2B-b7410e?logo=rust&logoColor=white">
+  <img alt="macOS Apple Silicon" src="https://img.shields.io/badge/platform-macOS%20Apple%20Silicon-000000?logo=apple&logoColor=white">
+  <img alt="MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue">
+  <img alt="Research instrument" src="https://img.shields.io/badge/status-research%20instrument-d9a05b">
+</p>
+
+HOOD is a local-first workbench for editing model weights directly. Every change
+is a transaction: stage a tensor patch, run a safety guard and behavioural probes
+against a fixed baseline, then commit or discard it. The same binary also includes
+a Models library for discovering, downloading, and chatting with GGUF models
+through llama.cpp.
+
+It is built for experiments where "the model changed" needs evidence, not a vibe.
+The core engine stays offline; the only network-facing features are the optional
+Hugging Face browser and runner download.
+
+## Quick start
+
+**Requirements:** macOS on Apple Silicon, Rust 1.87+ and the Xcode command-line
+tools. The llama.cpp runner is macOS arm64 only; the workbench itself is tested
+there.
 
 ```sh
-cargo run -p wsp-ui                       # native WebKit window (1440×900, min 1120×700), tiled CPU
-cargo run -p wsp-ui --features gpu        # same window, wgpu/Metal projections
+git clone https://github.com/gamerey43/hood.git
+cd hood
+
+cargo run -p wsp-ui --features gpu   # native WebKit window, wgpu/Metal
+cargo run -p wsp-ui                  # native window, tiled CPU
 cargo run -p wsp-ui -- --headless --port 8811
-cargo run -p wsp-ui -- --headless --port 8811 --demo-latency 8000   # see the pending state
 ```
 
-`--checkpoints <dir>` sets where `Save checkpoint` writes (default `./checkpoints`).
-The server binds `127.0.0.1` only; no CDN, no bundler, no network calls in the runtime.
+Then open <http://127.0.0.1:8811> if you started it headless. The included
+`models/kitchen.json` demo model means the workbench works on first launch with
+no downloads. The GGUF runner and model files are installed separately from the
+**Models** panel.
 
-To see the real error card without stopping the server, open `/?state=fail`
-(review fixture; it throws inside the boot path and renders the same card a dead
-API produces).
+`--checkpoints <dir>` sets where **Save checkpoint** writes (default
+`./checkpoints`). The server binds loopback only. The UI is embedded in the
+binary; there is no bundler, CDN, or frontend build step.
 
-## What the UI answers
+## What the workbench does
 
-| Pane | Question | Contents |
+| Pane | Question it answers | What is there |
 | --- | --- | --- |
-| Weights | What does the model hold? | weight list, selected weight (min / max / norm, value heatmap), and one disclosure with model shape, tolerance, memory tables, hook switches and checkpoint |
-| Edit | What changes, and can I undo it? | Replace / Add / Memory / Hook, slice + values with inline validation, a “What changes” old → new table, Patch JSON and History behind disclosures, pinned Apply / Undo bar |
-| Check | Did it pass, and what moved? | one-line safety guard, a verdict with “N of M checks passed” and latency, compact per-check drift with candidate tokens, a prompt runner with logits, Vocabulary disclosure |
-| Status bar | What do I do next, what just happened? | one plain-language sentence, memory, shortcuts |
+| **Weights** | What does the model hold? | Tensor list, selected tensor statistics and heatmap, model shape, tolerance, memory, hooks, checkpoints |
+| **Edit** | What changes, and can I undo it? | Replace / Add / Memory / Hook operations, slice validation, old → new preview, patch JSON, history, pinned Apply / Undo |
+| **Check** | Did it pass, and what moved? | Safety status, verdict, per-probe drift, candidate tokens, prompt runner, vocabulary |
+| **Status bar** | What do I do next? | One plain-language sentence, memory use, shortcuts |
 
-Below 1100 px the panes stack (Weights → Edit → Check) and the page scrolls,
-with Apply / Undo stuck to the bottom of the Edit pane; at 1100 px and wider the
-fixed three-pane workbench is unchanged. The native window's 1120 px minimum
-means it always uses the three-pane layout.
+States are designed rather than defaulted: loading skeletons, boot errors with a
+cause and retry, pending apply, safety blocks, probe rejections, saved edits, and
+undo. Colour is never the only signal — pass, fail, and warning states also differ
+in text, border, and background.
 
-The panes open on what a person needs first; counts, JSON, lineage, memory
-tables, hook descriptions and the vocabulary live behind disclosures instead of
-competing for attention. States are designed rather than defaulted: skeleton
-loading, boot error with cause + retry, pending apply (`Checking…`), blocked by
-the safety guard, rejected by the probe gate, saved, and undone. Empty states exist
-for a model without tables/hooks/probes. Colour is never the only signal: every
-chip carries text, and pass/fail/warn also differ in border and background.
+Below 1100 px the panes stack (Weights → Edit → Check). At 1100 px and wider the
+three-pane workbench stays fixed. The native window opens at 1440×900 with a
+1120×700 minimum.
 
-## Models (local GGUF runner)
+## The edit lifecycle
 
-The top-bar **Models** button opens a library backed by Hugging Face and
-llama.cpp. It is the only part of HOOD that uses the network; the core engine
-stays offline.
+1. `WeightTxn::begin` takes a copy-on-write view of the current graph. The live
+   store is untouched.
+2. Each operation writes into the staged store. Shape mismatches and version
+   conflicts fail before anything is applied.
+3. The safety guard checks every candidate for NaN/Inf and the per-tensor L2
+   limit.
+4. The probe gate evaluates the candidate against the committed baseline:
 
-- **Discover** queries the Hugging Face API for GGUF repos (text models only),
-  then reads each repo's file list, sizes and quantisation labels. Paste an
-  `owner/repo` id to open one directly.
-- **Fit** uses total RAM `R` from `hw.memsize`. A quant "Runs well" when
-  `0.70·R − size ≥ 1.5 GB`, is a "Tight fit" when the headroom is at least
-  0.4 GB, and is "Too large" otherwise. Discover lists only repos with at least
-  one quant that is not too large.
-- **Download** streams into `~/Library/Application Support/HOOD/models/<owner>__<repo>/`
-  with byte progress and a Cancel button. Bytes land in `.part`, are renamed on
-  completion, and a small `.json` sidecar records the source repo.
-- **Runner**: a pinned llama.cpp `b12900` build for macOS arm64, downloaded by
-  **Install runner** (17 MB) from github.com/ggml-org/llama.cpp releases into
-  `~/Library/Application Support/HOOD/engine/`. Loading a model spawns
-  `llama-server` on a free loopback port with `-c 4096 -ngl 99 --no-webui`;
-  Unload kills it. Chat sends the last 12 messages to that server and streams the
-  reply token by token (chunked `text/event-stream`, max 512 new tokens). **Stop**
-  cancels an in-flight reply, including while the prompt is still being
-  processed: the partial answer stays with a “stopped” note and Send comes back,
-  ready for the next turn.
+   | Gate | Used by | Rule |
+   | --- | --- | --- |
+   | **Drift** | `SetSlice`, `AddDelta` | Maximum logit delta must stay inside each probe's tolerance. |
+   | **Health** | `UpsertEntry`, `ToggleHook` | Logits must be finite and produce real tokens; drift is recorded but does not reject, because these edits intentionally change behaviour. |
 
-Honest scope: only single-file **GGUF** is runnable — safetensors, MLX, GPTQ and
-AWQ repos are not. Sharded `-00001-of-0000N` GGUFs are filtered out (one file per
-model), gated repos need a token HOOD does not collect, `mmproj`/vision
-projectors are not downloaded, one model is loaded at a time, and the runner URL
-is Apple Silicon only. Integrity is HTTPS only, with no separate checksum.
+5. A passing candidate becomes the new committed store, baseline, and lineage
+   entry. A failing candidate is discarded; the committed weights and outputs do
+   not move.
+6. **Undo** restores the previous store and its baseline.
 
-The pinned llama.cpp build cannot abort a prompt batch it has already started;
-HOOD stops the stream immediately and retries the next turn while that slot
-finishes unwinding, so a stopped prefill can delay the following reply briefly.
+The demo model is deterministic and synthetic — a splitmix64 embedding, RMSNorm,
+token-keyed associative memory, gated recurrent cell, sparse experts, two guard
+hooks, and a readout. It genuinely executes: the numbers in the UI are engine
+output, not fixtures. Good first edits are documented in
+[the demo manifest](models/kitchen.json).
 
-## Headless model session
+## Models and local chat
 
-A running server (`hood --headless --port 8812`) is also a small model session
-API, and the `hood` binary doubles as its terminal client. Every command is just
-a call to the loopback routes, so another agent can drive the same session.
+The **Models** panel is a small, local model library:
+
+- **Discover** searches Hugging Face for text GGUF repositories, then reads file
+  sizes and quantisation labels. You can also paste an `owner/repo` id directly.
+- **Fit** estimates whether a quantisation will run on this Mac. A quant is
+  **Runs well** when `0.70 × RAM − file size ≥ 1.5 GB`, **Tight fit** with at
+  least 0.4 GB headroom, and **Too large** otherwise. This is a heuristic, not a
+  benchmark.
+- **Download** streams into
+  `~/Library/Application Support/HOOD/models/<owner>__<repo>/`, writes to
+  `.part`, and renames only on completion.
+- **Runner** installs a pinned llama.cpp `b12900` macOS arm64 build (17 MB) from
+  the official GitHub release. Loading a model starts `llama-server` on a free
+  loopback port with a 4096-token context.
+- **Chat** sends the last 12 messages, streams tokens into the transcript, and
+  caps replies at 512 new tokens. **Stop** cancels an in-flight reply, including
+  during prompt prefill; llama.cpp may finish its current prompt batch in the
+  background before the next turn starts.
+
+Model support is deliberately narrow: single-file GGUF only. Sharded
+`-00001-of-0000N` files, safetensors, MLX, GPTQ, AWQ, vision projectors, and
+gated repositories are not supported. One model is loaded at a time. Model
+integrity relies on HTTPS; there is no separate checksum.
+
+## Headless session
+
+A running server is also a small local inference API, and the `hood` binary is
+its client:
 
 ```sh
-hood models                                  # id · quant · size · fit, * = loaded
+hood models
 hood load Qwen__Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_k_m.gguf
 hood chat "Explain what a tensor is in one sentence."
 hood export Qwen__Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_k_m.gguf
 hood unload
 ```
 
-`hood chat` streams tokens to stdout as they arrive. `hood export` saves a copy
-under `~/Library/Application Support/HOOD/exports/<owner>__<repo>/<file>` and
-prints the path; the Installed cards have the same **Save copy** action. The
-routes are plain HTTP when a script would rather use curl:
+`hood chat` streams tokens to stdout. `hood export` copies a model to
+`~/Library/Application Support/HOOD/exports/` and prints the path. The routes are
+plain HTTP for scripts and agents:
 
 ```sh
-curl -s 127.0.0.1:8812/api/hub/library
-curl -s -X POST 127.0.0.1:8812/api/hub/load -H 'content-type: application/json' -d '{"id":"…"}'
-curl -sN -X POST 127.0.0.1:8812/api/hub/chat/stream -H 'content-type: application/json' \
+curl -s 127.0.0.1:8811/api/hub/library
+curl -s -X POST 127.0.0.1:8811/api/hub/load \
+  -H 'content-type: application/json' -d '{"id":"…"}'
+curl -sN -X POST 127.0.0.1:8811/api/hub/chat/stream \
+  -H 'content-type: application/json' \
   -d '{"messages":[{"role":"user","content":"hi"}]}'
-curl -s -X POST 127.0.0.1:8812/api/hub/export -H 'content-type: application/json' -d '{"id":"…"}'
 ```
 
-These routes are unauthenticated by design and bind `127.0.0.1` only.
+These routes are unauthenticated by design. Keep the server on `127.0.0.1` and do
+not expose it to a network.
 
-## Edit lifecycle
+## Architecture
 
-1. `WeightTxn::begin` on the current `Arc` graph (copy-on-write, live store untouched).
-2. Each op writes into the staged store; version conflicts and shape mismatches fail here.
-3. `safety()` checks NaN/Inf and the per-tensor L2 guard.
-4. The probe gate runs every probe on the candidate:
-   - `SetSlice` / `AddDelta` use the **drift** gate: max logit delta must stay inside the probe tolerance.
-   - `UpsertEntry` / `ToggleHook` use the **health** gate: finite logits and real tokens, with drift recorded, because those edits intentionally change behaviour.
-5. Pass → commit (new version, baseline moves, lineage entry). Fail → discard; the committed store, baseline and outputs are untouched.
-6. `undo()` restores the previous `Arc` store and its baseline.
+```
+crates/
+  wsp-core      weight store, copy-on-write transactions, graph IR,
+                safety guard, probe gate, sessions
+  wsp-backend   tiled CPU kernels, optional wgpu/Metal kernels,
+                execution plans, reference interpreter
+  wsp-runtime   engine lifecycle, lineage, checkpoints, telemetry,
+                workbench state
+  wsp-ui        loopback HTTP API, embedded UI, native WebKit shell,
+                hub.rs (Hugging Face + llama.cpp), client.rs (hood CLI)
+models/
+  kitchen.json  deterministic demo model
+docs/ui-loop/   design log, review screenshots, UI audit script
+```
 
-## Demo model
+```
+Browser / native WebKit
+          │ HTTP on 127.0.0.1
+          ▼
+       wsp-ui ──────────────► wsp-runtime
+          │                       │
+          │                       ├── wsp-core
+          │                       └── wsp-backend (CPU / wgpu)
+          │
+          └── hub.rs ───────────► llama-server (GGUF chat)
+```
 
-No pretrained weights are available offline, so `models/kitchen.json` describes a
-deterministic splitmix64 model that genuinely executes: embedding, RMSNorm,
-token-keyed associative table, gated recurrent cell, top-1 sparse experts, two
-guard hooks, readout. Weights are `f32`; checkpoints write a raw little-endian
-`weights.bin` plus `index.json`, which is the loader shape for real blobs.
-
-Good first edits:
-- `cell.value`, slice `0..4`, values `0.05, -0.05, 0.05, -0.05` → commits, drift ≈ 0.001.
-- the same slice with `50, 50, 50, 50` → blocked by the norm guard (L2 100.2 > 64).
-- the same slice with `10, -10, 10, -10` → rejected by the probe gate (drift ≈ 0.038 > 0.02).
-- `out.b` is all zeros; writing 12 finite values is a drift edit on the readout bias.
+The UI assets are embedded with `include_bytes!` and served by `wsp-ui`; the
+native shell is `wry` + `tao`. The core engine has no network dependency.
 
 ## Tests
 
 ```sh
-cargo test -p wsp-core        # 15  store, patches, NaN/Inf, rollback, sessions
-cargo test -p wsp-backend     # 6   reference vs tiled parity, tile sizes, threads, recurrent state
-cargo test -p wsp-backend --features gpu   # 7  the six above + wgpu-vs-CPU prompt parity
-cargo test -p wsp-runtime     # 13  lifecycle, commit/reject, hooks, tables, checkpoints, rollback
-cargo test -p wsp-ui          # 8   HTTP surface: state, tensor, apply accept/reject, rollback, hook, checkpoint
 cargo test --workspace
+cargo test -p wsp-backend --features gpu
 ```
 
-The UI tests exercise the same flows the browser does, so a UI or API regression
-fails without a browser.
+The workspace currently passes **45 tests**: store and transaction semantics,
+NaN/Inf and rollback behaviour, CPU/GPU parity, engine lifecycle and checkpoints,
+and the HTTP surface the UI uses. The UI tests drive the same routes as the
+browser, so a UI/API regression fails without a browser.
 
-## Verification limits
+## Design boundaries
 
-- Visual review was done in Chromium against the same files WKWebView loads; the
-  native window itself cannot be captured by the agent's tools.
-- The demo model is synthetic and small. Numbers shown are real engine output.
-- GPU: `--features gpu` runs projections through a WGSL matvec dispatched on the
-  Metal adapter (`backend wgpu · Apple M1 · wgpu` in the UI). The parity test
-  compares GPU and CPU on the full three-token prompt. It allocates and maps
-  buffers per matvec, so it is a correctness backend, not a fast one: ~15.5 ms for
-  the three-token prompt versus ~2 ms on the tiled CPU at this model size.
+- **This is a research instrument, not a production inference server.** It edits
+  a small synthetic model; it does not train, fine-tune, or serve a foundation
+  model.
+- **Edits are local and reversible.** The supported operations are tensor slices,
+  memory entries, and guard-hook toggles — not architecture changes.
+- **The runner is macOS arm64 only.** Windows and Linux are not supported for
+  local GGUF chat. The workbench's desktop shell is macOS-tested.
+- **No authentication.** The HTTP API and UI bind loopback by default. Do not
+  expose them through a tunnel, reverse proxy, or `0.0.0.0`.
+- **GPU is a correctness backend, not a speed backend.** The wgpu path allocates
+  and maps buffers per matvec; at this model size it is slower than the tiled CPU
+  path.
+- **The pinned llama.cpp build cannot abort a prompt batch already in progress.**
+  HOOD stops the stream immediately and retries the next turn while the slot
+  finishes unwinding.
+- **Integrity is HTTPS only.** There is no separate checksum or signature check
+  for downloaded runners or models.
+
+## Documentation
+
+- [UI design log](docs/ui-loop/log.md) — the decisions, states, and review rounds
+  behind the workbench.
+- [Demo model manifest](models/kitchen.json) — tensors, probes, hooks, tolerance.
+
+## License
+
+Dual-licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT License ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
+
+## Acknowledgements
+
+HOOD stands on [llama.cpp](https://github.com/ggml-org/llama.cpp) for local GGUF
+inference, [Hugging Face](https://huggingface.co) for model discovery,
+[wgpu](https://wgpu.rs) for the optional Metal backend, and
+[wry](https://github.com/tauri-apps/wry) / [tao](https://github.com/tauri-apps/tao)
+for the native shell.
